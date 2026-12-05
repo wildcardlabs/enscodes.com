@@ -54,7 +54,8 @@ export function CodeTicket({
   // A complete, valid code (X is a real code character, so placeholders can't be told apart by it).
   const real = !!code && parse(code).ok
   return (
-    <div className={cn('@container relative w-full', fill && 'lg:h-full', className)}>
+    // data-nosnippet: a ticket is a picture, not page text, so search results never quote it (an empty one reads "$—").
+    <div data-nosnippet className={cn('@container relative w-full', fill && 'lg:h-full', className)}>
       {/* The cards behind are polished metal, platinum then graphite, without notches. Their position and finish are
           `ticket-behind` in index.css. */}
       {count > 2 && <div className="ticket-behind ticket-behind-2" aria-hidden="true" />}
