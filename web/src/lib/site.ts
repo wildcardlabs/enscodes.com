@@ -21,13 +21,13 @@ export const PAGES: Record<PageKey, PageMeta> = {
   buy: {
     path: '/buy',
     title: `Buy a claim code for ENS renewals | ${SITE_NAME}`,
-    description: 'Put USDC on a claim code, or on up to 200 at once, and hand them out. Each one renews any .eth name.',
+    description: 'Put USDC on a claim code, or on up to 200 at once, and hand them out as gifts or rewards. Each one renews any .eth name.',
     index: true,
   },
   redeem: {
     path: '/redeem',
     title: `Redeem a claim code | ${SITE_NAME}`,
-    description: 'Have a claim code? Enter it and choose the .eth names it should renew.',
+    description: 'Have a claim code? Enter it and choose up to 5 .eth names to renew, yours or anyone’s, and how to split it between them.',
     index: true,
   },
   codes: { path: '/codes', title: `My codes | ${SITE_NAME}`, description: 'The claim codes bought with your wallet.', index: false },
