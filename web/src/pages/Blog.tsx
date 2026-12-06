@@ -242,13 +242,16 @@ function Index() {
       </div>
 
       {lead && (
-        <a href={postPath(lead)} className="group mt-6 grid items-center gap-6 sm:gap-8 lg:grid-cols-[1.15fr_1fr] lg:gap-12">
+        // Beside its picture on a wide screen the newest post is set large. Stacked on a narrow one it is
+        // the same size as a card, so the page reads the same whichever topic is chosen.
+        <a href={postPath(lead)} className="group mt-6 grid items-center gap-4 lg:grid-cols-[1.15fr_1fr] lg:gap-12">
           <Cover post={lead} />
           <span className="block">
             <Topic>{lead.topic}</Topic>
-            <h2 className="t-title mt-4 text-balance transition-colors duration-150 group-hover:text-foreground/70">{stopped(lead.title)}</h2>
-            <p className="t-lede mt-4">{lead.description}</p>
-            <Byline post={lead} className="mt-6" />
+            <h2 className="t-display mt-3 text-balance text-[22px] leading-[28px] transition-colors duration-150 group-hover:text-foreground/70 lg:mt-4 lg:text-[44px] lg:leading-[48px]">{stopped(lead.title)}</h2>
+            <p className="mt-2 text-[16px] leading-[24px] text-body lg:mt-4 lg:text-[19px] lg:leading-[27px] lg:tracking-[-0.01em]">{lead.description}</p>
+            <Byline post={lead} compact className="mt-5 lg:hidden" />
+            <Byline post={lead} className="mt-6 hidden lg:flex" />
           </span>
         </a>
       )}
@@ -354,6 +357,9 @@ function Article({ post }: { post: Post }) {
             <Byline post={post} />
             <Share post={post} quiet />
           </div>
+
+          {/* A post with a video shows its picture on the player. One without shows it here, above the words. */}
+          {post.poster && !post.video && <Cover post={post} className="mt-6" />}
 
           <div className="text-[18px] leading-[30px] text-body">
             <Markdown text={post.body} title={post.title} poster={post.poster} />
