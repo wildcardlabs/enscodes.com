@@ -5,7 +5,8 @@ import react from '@vitejs/plugin-react'
 import { createServer, defineConfig, loadEnv, searchForWorkspaceRoot, type Plugin } from 'vite'
 import { configFromEnv, handle } from '../api/_lib/relay.js'
 import { handleStats, statsConfigFromEnv } from '../api/_lib/stats.js'
-import { headTags, PAGES, type PageKey } from './src/lib/site'
+import { byDate, parsePost, postPath } from './src/lib/blogPost'
+import { BLOG, blogHeadTags, FEED, headTags, PAGES, postHeadTags, SITE_NAME, SITE_URL, type PageKey } from './src/lib/site'
 
 /**
  * The server functions on the dev server. In production `/api/redeem` and `/api/stats` are Vercel
@@ -71,12 +72,34 @@ function pageHeads(): Plugin {
       const shell = fs.readFileSync(index, 'utf8')
       const block = /<!--page-->[\s\S]*?<!--\/page-->/
       if (!block.test(shell) || !shell.includes(ROOT)) throw new Error('index.html has lost its <!--page--> marker or its empty #root.')
-      const drawn = await drawPages(root, mode)
+      const { pages: drawn, blog } = await drawPages(root, mode)
       for (const key of Object.keys(PAGES) as PageKey[]) {
         const html = shell.replace(block, () => headTags(key))
         const body = drawn[key]
         fs.writeFileSync(key === 'home' ? index : path.join(out, `${key}.html`), body ? html.replace(ROOT, () => `<div id="root">${body}</div>`) : html)
       }
+      // The blog: blog.html for the list and blog/<post>.html for each post, with its own tags and all of its words.
+      const posts = readPosts(root)
+      for (const page of blog) {
+        const post = posts.find((p) => postPath(p) === page.path)
+        if (page.path !== '/blog' && !post) throw new Error(`No post file for ${page.path}.`)
+        const file = path.join(out, `${page.path.slice(1)}.html`)
+        fs.mkdirSync(path.dirname(file), { recursive: true })
+        fs.writeFileSync(file, shell.replace(block, () => (post ? postHeadTags(post) : blogHeadTags())).replace(ROOT, () => `<div id="root">${page.html}</div>`))
+      }
+      // The feed: the same posts for anything that follows a site by RSS.
+      const xml = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      const items = posts
+        .map((p) => `    <item>\n      <title>${xml(p.title)}</title>\n      <link>${SITE_URL}${postPath(p)}</link>\n      <guid>${SITE_URL}${postPath(p)}</guid>\n      <pubDate>${new Date(`${p.date}T00:00:00Z`).toUTCString()}</pubDate>\n      <category>${xml(p.topic)}</category>\n      <description>${xml(p.description)}</description>\n    </item>\n`)
+        .join('')
+      fs.writeFileSync(
+        path.join(out, FEED.slice(1)),
+        `<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0">\n  <channel>\n    <title>${xml(SITE_NAME)} blog</title>\n    <link>${SITE_URL}${BLOG.path}</link>\n    <description>${xml(BLOG.description)}</description>\n    <language>en</language>\n${items}  </channel>\n</rss>\n`,
+      )
+      // And their addresses in the sitemap, after the pages listed in public/sitemap.xml.
+      const sitemap = path.join(out, 'sitemap.xml')
+      const urls = ['/blog', ...posts.map(postPath)].map((p) => `  <url><loc>${SITE_URL}${p}</loc></url>\n`).join('')
+      fs.writeFileSync(sitemap, fs.readFileSync(sitemap, 'utf8').replace('</urlset>', () => `${urls}</urlset>`))
     },
   }
 }
@@ -102,8 +125,18 @@ function fontPreloads(): Plugin {
   }
 }
 
+/** The posts in src/blog, newest first, read straight from their files. */
+function readPosts(root: string) {
+  const dir = path.join(root, 'src/blog')
+  return fs
+    .readdirSync(dir)
+    .filter((f) => f.endsWith('.md'))
+    .map((f) => parsePost(fs.readFileSync(path.join(dir, f), 'utf8'), f))
+    .sort(byDate)
+}
+
 /** Draw the prerendered pages to HTML, by loading the app's own code the way the dev server would. */
-async function drawPages(root: string, mode: string): Promise<Partial<Record<PageKey, string>>> {
+async function drawPages(root: string, mode: string): Promise<{ pages: Partial<Record<PageKey, string>>; blog: { path: string; html: string }[] }> {
   const server = await createServer({
     configFile: false,
     root,
@@ -115,7 +148,7 @@ async function drawPages(root: string, mode: string): Promise<Partial<Record<Pag
     logLevel: 'error',
   })
   try {
-    const { render, PRERENDERED } = (await server.ssrLoadModule('/src/prerender.tsx')) as typeof import('./src/prerender')
+    const { render, renderBlog, PRERENDERED } = (await server.ssrLoadModule('/src/prerender.tsx')) as typeof import('./src/prerender')
     const drawn: Partial<Record<PageKey, string>> = {}
     for (const [key, words] of Object.entries(PRERENDERED) as [keyof typeof PRERENDERED, string][]) {
       const html = render(key)
@@ -123,7 +156,9 @@ async function drawPages(root: string, mode: string): Promise<Partial<Record<Pag
       if (!html.includes(words)) throw new Error(`The ${key} page rendered without "${words}".`)
       drawn[key] = html
     }
-    return drawn
+    const blog = renderBlog()
+    for (const page of blog) if (!page.html.includes(page.words)) throw new Error(`The page at ${page.path} rendered without "${page.words}".`)
+    return { pages: drawn, blog }
   } finally {
     await server.close()
   }

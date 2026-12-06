@@ -27,6 +27,16 @@ if (framed()) {
   // The old address: only the note that the site has moved, never the app (see pages/Moved.tsx).
   hideFromSearch()
   createRoot(root).render(<Moved />)
+} else if (/^\/blog(\/|$)/.test(location.pathname)) {
+  // The blog is reading, not the app, and its own bundle. Its pages arrive as built HTML, which stays on
+  // screen until the code that redraws it is here.
+  void import('./pages/Blog').then(({ default: Blog }) =>
+    createRoot(root).render(
+      <StrictMode>
+        <Blog path={location.pathname} />
+      </StrictMode>,
+    ),
+  )
 } else {
   // On the landing, buy and redeem pages the root already holds the page as built HTML; the app draws over it.
   createRoot(root).render(

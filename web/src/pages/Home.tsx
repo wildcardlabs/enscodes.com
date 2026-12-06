@@ -38,7 +38,11 @@ export default function Home({ go, onCode }: { go: Go; onCode: (code: string) =>
               <Logo />
               <span className="sr-only">enscodes.com home</span>
             </Nav>
-            <Nav to="codes" go={go} className="ml-auto whitespace-nowrap text-[15px] font-medium text-heading transition-colors duration-200 hover:text-foreground/70">
+            {/* A plain link: the blog loads as its own page (see pages/Blog.tsx). */}
+            <a href="/blog" className="ml-auto whitespace-nowrap text-[15px] font-medium text-heading transition-colors duration-200 hover:text-foreground/70">
+              Blog
+            </a>
+            <Nav to="codes" go={go} className="whitespace-nowrap text-[15px] font-medium text-heading transition-colors duration-200 hover:text-foreground/70">
               My codes
             </Nav>
             <Button asChild>
@@ -72,6 +76,7 @@ export default function Home({ go, onCode }: { go: Go; onCode: (code: string) =>
             <Mark className="h-4" />© {new Date().getFullYear()} Namepass LLC. All rights reserved.
           </span>
           <span className="flex flex-wrap items-center gap-x-6 gap-y-2 [&_a:hover]:text-foreground [&_a]:transition-colors [&_a]:duration-200">
+            <a href="/blog">Blog</a>
             <Nav to="terms" go={go}>
               Terms
             </Nav>

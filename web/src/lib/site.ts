@@ -91,3 +91,94 @@ export function headTags(key: PageKey): string {
     ...(key === 'home' ? [structuredData()] : []),
   ].join('\n    ')
 }
+
+/* ---------- The blog ---------- */
+
+/** The list of posts at /blog. */
+export const BLOG = { path: '/blog', title: `Blog | ${SITE_NAME}`, description: 'Guides and notes on ENS, renewals and what we’re building.' }
+
+/** The feed of posts, for readers that follow sites that way. The build writes it (vite.config.ts). */
+export const FEED = '/blog/rss.xml'
+const feedTag = `<link rel="alternate" type="application/rss+xml" title="${SITE_NAME} blog" href="${SITE_URL}${FEED}" />`
+
+/** What the tags need to know about a post (see blogPost.ts, which this file must not import). */
+type PostMeta = { slug: string; title: string; description: string; date: string; topic: string; author: { name: string; url?: string }; poster?: string; video?: string }
+
+export const postTitle = (post: Pick<PostMeta, 'title'>) => `${post.title} | ${SITE_NAME}`
+
+const ld = (data: unknown) => `<script type="application/ld+json">${JSON.stringify(data).replace(/</g, '\\u003c')}</script>`
+
+/** The picture a link preview shows when a page has none of its own, and a post's cover (blogPost.ts), with their sizes. */
+const SITE_IMAGE = { url: `${SITE_URL}/og.png`, width: 1200, height: 630, alt: 'A claim code ticket for ENS renewals, beside the words: Renewals you can hand over.' }
+const POSTER = { width: 1280, height: 720 }
+
+/**
+ * `title` is the browser tab's, with the site's name after it; `headline` is what a link preview
+ * prints over the picture, where the site's name is already shown beside it.
+ */
+function shareTags({ type, url, title, headline = title, description, image }: { type: string; url: string; title: string; headline?: string; description: string; image: { url: string; width: number; height: number; alt: string } }): string[] {
+  return [
+    `<title>${attr(title)}</title>`,
+    `<meta name="description" content="${attr(description)}" />`,
+    `<link rel="canonical" href="${url}" />`,
+    `<meta property="og:type" content="${type}" />`,
+    `<meta property="og:site_name" content="${SITE_NAME}" />`,
+    `<meta property="og:url" content="${url}" />`,
+    `<meta property="og:title" content="${attr(headline)}" />`,
+    `<meta property="og:description" content="${attr(description)}" />`,
+    `<meta property="og:image" content="${image.url}" />`,
+    `<meta property="og:image:width" content="${image.width}" />`,
+    `<meta property="og:image:height" content="${image.height}" />`,
+    `<meta property="og:image:alt" content="${attr(image.alt)}" />`,
+    // X falls back to the og: tags, but not always reliably, so its own are given too.
+    '<meta name="twitter:card" content="summary_large_image" />',
+    `<meta name="twitter:site" content="@${X_HANDLE}" />`,
+    `<meta name="twitter:title" content="${attr(headline)}" />`,
+    `<meta name="twitter:description" content="${attr(description)}" />`,
+    `<meta name="twitter:image" content="${image.url}" />`,
+    `<meta name="twitter:image:alt" content="${attr(image.alt)}" />`,
+  ]
+}
+
+/** The tags for the list of posts. */
+export function blogHeadTags(): string {
+  return [...shareTags({ type: 'website', url: SITE_URL + BLOG.path, title: BLOG.title, description: BLOG.description, image: SITE_IMAGE }), feedTag].join('\n    ')
+}
+
+/**
+ * The tags for one post, with the post itself (and its video, if it has one) described as schema.org
+ * data: that is what lets a search engine show its date and the video beside the result.
+ */
+export function postHeadTags(post: PostMeta): string {
+  const url = `${SITE_URL}/blog/${post.slug}`
+  // A post's cover is its preview picture; a post without one borrows the site's.
+  const cover = post.poster ? { url: SITE_URL + post.poster, ...POSTER, alt: post.title } : SITE_IMAGE
+  const image = cover.url
+  const org = { '@type': 'Organization', name: SITE_NAME, url: `${SITE_URL}/`, logo: `${SITE_URL}/logo.png` }
+  const data: unknown[] = [
+    {
+      '@context': 'https://schema.org',
+      '@type': 'BlogPosting',
+      headline: post.title,
+      description: post.description,
+      datePublished: post.date,
+      articleSection: post.topic,
+      image,
+      mainEntityOfPage: url,
+      author: { '@type': 'Organization', name: post.author.name, url: post.author.url ?? `${SITE_URL}/` },
+      publisher: org,
+    },
+  ]
+  if (post.video)
+    data.push({
+      '@context': 'https://schema.org',
+      '@type': 'VideoObject',
+      name: post.title,
+      description: post.description,
+      thumbnailUrl: image,
+      uploadDate: post.date,
+      embedUrl: `https://www.youtube-nocookie.com/embed/${post.video}`,
+      contentUrl: `https://www.youtube.com/watch?v=${post.video}`,
+    })
+  return [...shareTags({ type: 'article', url, title: postTitle(post), headline: post.title, description: post.description, image: cover }), `<meta property="article:published_time" content="${post.date}" />`, `<meta property="article:section" content="${attr(post.topic)}" />`, feedTag, ...data.map(ld)].join('\n    ')
+}
