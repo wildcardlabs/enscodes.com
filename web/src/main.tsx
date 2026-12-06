@@ -1,3 +1,5 @@
+// First, so the policy is in place before anything draws.
+import './trustedTypes'
 import { MotionConfig } from 'motion/react'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
