@@ -14,6 +14,7 @@ import { AUTHORS, DEFAULT_AUTHOR, type Author } from './blogAuthors'
  *     topic: Guides
  *     author: enscodes
  *     poster: /blog/how-to-gift-an-ens-renewal.jpg
+ *     pinned: yes
  *     ---
  *
  * `topic` is the shelf it goes on in the list of posts. `author` is a key in blogAuthors.ts, and can
@@ -21,7 +22,8 @@ import { AUTHORS, DEFAULT_AUTHOR, type Author } from './blogAuthors'
  * A YouTube link on a line of its own becomes a player. `poster` is the post's picture: its cover in
  * the list of posts, what the video shows until someone presses play, and what link previews use
  * (on X, in chats). Make it 1280 × 720 and keep anything that matters away from the top and bottom
- * edges: X trims a little off both to fit its wider card.
+ * edges: X trims a little off both to fit its wider card. `pinned: yes` keeps the post at the top of
+ * the list of posts, above newer ones; leave the line out otherwise.
  */
 export type Post = {
   slug: string
@@ -32,6 +34,8 @@ export type Post = {
   /** The shelf it sits on in the list of posts: Guides, ENSv2, Engineering and so on. */
   topic: string
   author: Author
+  /** Kept at the top of the list of posts, above newer ones. */
+  pinned: boolean
   /** A picture in public/, for the video before it plays and for link previews. */
   poster?: string
   /** The id of the YouTube video in the post, if it has one. */
@@ -63,11 +67,14 @@ export function parsePost(raw: string, file: string): Post {
   const slug = file.replace(/^.*\//, '').replace(/\.md$/, '')
   // At an unhurried 220 words a minute.
   const minutes = Math.max(1, Math.round(body.split(/\s+/).length / 220))
-  return { slug, title: head.title, description: head.description, date: head.date, topic: head.topic, author, poster: head.poster || undefined, video: body.split('\n').map(youtubeId).find(Boolean) ?? undefined, minutes, body }
+  return { slug, title: head.title, description: head.description, date: head.date, topic: head.topic, author, pinned: head.pinned === 'yes', poster: head.poster || undefined, video: body.split('\n').map(youtubeId).find(Boolean) ?? undefined, minutes, body }
 }
 
 /** Newest first. */
 export const byDate = (a: Post, b: Post) => (a.date < b.date ? 1 : a.date > b.date ? -1 : a.title.localeCompare(b.title))
+
+/** The order of the list of posts: pinned ones first, then newest first. The feed stays newest first. */
+export const byPlace = (a: Post, b: Post) => Number(b.pinned) - Number(a.pinned) || byDate(a, b)
 
 export const postPath = (post: Pick<Post, 'slug'>) => `/blog/${post.slug}`
 

@@ -5,6 +5,7 @@ date: 2026-12-06
 topic: Guides
 author: enscodes
 poster: /blog/how-to-gift-an-ens-renewal.jpg
+pinned: yes
 ---
 
 # How to gift an ENS renewal
