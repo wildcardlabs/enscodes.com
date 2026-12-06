@@ -1,5 +1,8 @@
 import { renderToString } from 'react-dom/server'
 import { AppShell } from '@/components/AppShell'
+import { POSTS } from '@/lib/blog'
+import { postPath } from '@/lib/blogPost'
+import Blog from '@/pages/Blog'
 import Buy from '@/pages/Buy'
 import Home from '@/pages/Home'
 import Redeem from '@/pages/Redeem'
@@ -23,3 +26,12 @@ export function render(page: Prerendered): string {
     </AppShell>,
   )
 }
+
+/**
+ * The blog as HTML: the list of posts and every post, each with words it must contain. These pages are
+ * all text, so the whole of each is there for a reader that doesn't run the app.
+ */
+export function renderBlog(): { path: string; html: string; words: string }[] {
+  return [{ path: '/blog', words: 'Blog.' }, ...POSTS.map((post) => ({ path: postPath(post), words: post.title }))].map((page) => ({ ...page, html: renderToString(<Blog path={page.path} />) }))
+}
+

@@ -58,6 +58,7 @@ export function AppShell({ page, go, children }: { page: Page; go: Go; children:
         <Wrap className="flex flex-wrap items-center justify-between gap-3">
           <span>© {new Date().getFullYear()} Namepass LLC. All rights reserved.</span>
           <span className="flex flex-wrap items-center gap-x-5 gap-y-2 [&>a:hover]:text-foreground [&>a]:transition-colors [&>a]:duration-200">
+            <a href="/blog">Blog</a>
             <a href="/terms" onClick={link('terms')}>
               Terms
             </a>
@@ -73,20 +74,20 @@ export function AppShell({ page, go, children }: { page: Page; go: Go; children:
 }
 
 function Tabs({ page, link }: { page: Page; link: (p: Page) => (e: React.MouseEvent) => void }) {
-  return TABS.map((t) => (
-    <a
-      key={t.page}
-      href={`/${t.page}`}
-      onClick={link(t.page)}
-      aria-current={page === t.page ? 'page' : undefined}
-      className={cn(
-        'inline-flex h-8 items-center rounded-pill px-3.5 text-[15px] font-medium tracking-[-0.01em] transition-colors duration-100',
-        page === t.page ? 'bg-pill text-foreground' : 'text-caption hover:text-foreground',
-      )}
-    >
-      {t.label}
-    </a>
-  ))
+  const tab = 'inline-flex h-8 items-center rounded-pill px-3.5 text-[15px] font-medium tracking-[-0.01em] transition-colors duration-100'
+  return (
+    <>
+      {TABS.map((t) => (
+        <a key={t.page} href={`/${t.page}`} onClick={link(t.page)} aria-current={page === t.page ? 'page' : undefined} className={cn(tab, page === t.page ? 'bg-pill text-foreground' : 'text-caption hover:text-foreground')}>
+          {t.label}
+        </a>
+      ))}
+      {/* Not one of the app's pages: a plain link that loads the blog as its own page (see pages/Blog.tsx). */}
+      <a href="/blog" className={cn(tab, 'text-caption hover:text-foreground')}>
+        Blog
+      </a>
+    </>
+  )
 }
 
 /** Logged out: a friendly panel with the wallets found on this device. */
