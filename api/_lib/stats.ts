@@ -1,9 +1,9 @@
-import { getAddress, isAddress, isHex, parseAbi, recoverMessageAddress, type Address, type Hex } from 'viem'
+import { getAddress, isAddress, isHex, parseAbi, recoverMessageAddress, zeroAddress, type Address, type Hex } from 'viem'
 import { parseSiweMessage } from 'viem/siwe'
 import { clientFor, configFromEnv, info, type RelayConfig } from './relay.js'
 import { addresses } from 'ens-budget'
 import { indexedAll, indexedBlock, indexedTxsAt } from './subgraphShared.js'
-import { type AdminChange, MAX_SESSION, type RenewerChange, SIGN_IN_STATEMENT, type Activity, type Bucket, type Buyer, type Day, type Stats, type Summary } from './statsShared.js'
+import { type AdminChange, MAX_SESSION, type RenewerChange, SIGN_IN_STATEMENT, type Activity, type Bucket, type Buyer, type Day, type Stats, type Summary, type VerifierChange, type VerifierStatus } from './statsShared.js'
 
 /**
  * The dashboard's numbers, for the vault's owner only.
@@ -108,8 +108,8 @@ export async function admit(body: unknown, door: Door): Promise<void> {
 // ----------------------------------------------------------------------------------- history
 
 const vaultAbi = parseAbi([
-  'event Created(bytes32 indexed id, address indexed buyer, uint256 amount, uint256 count, bytes32 root)',
-  'event Redeemed(bytes32 indexed id, address indexed code, uint256 index, (address renewer, string label, uint64 duration)[] renewals, uint256 spent, uint256 refunded)',
+  'event Created(bytes32 indexed id, address indexed buyer, address indexed verifier, uint256 amount, uint256 count, bytes32 root)',
+  'event Redeemed(bytes32 indexed id, bytes32 indexed keyHash, uint256 index, (address renewer, string label, uint64 duration)[] renewals, uint256 spent, uint256 refunded)',
   'event Cancelled(bytes32 indexed id, address indexed buyer, uint256 mask, uint256 refunded)',
   'event FeesSwept(address indexed to, uint256 amount)',
   'event RefundOwed(address indexed buyer, uint256 amount)',
@@ -118,6 +118,12 @@ const vaultAbi = parseAbi([
   'event RenewerAdded(address indexed renewer)',
   'event RenewerCancelled(address indexed renewer)',
   'event RenewerRemoved(address indexed renewer)',
+  'event VerifierProposed(address indexed verifier, uint256 activatesAt)',
+  'event VerifierAdded(address indexed verifier)',
+  'event VerifierCancelled(address indexed verifier)',
+  'event VerifierRemoved(address indexed verifier)',
+  'event VerifierFrozen(address indexed verifier)',
+  'event VerifierUnfrozen(address indexed verifier)',
   'event MaxCodeAmountSet(uint96 amount)',
   'event Paused()',
   'event Unpaused()',
@@ -128,6 +134,9 @@ const vaultAbi = parseAbi([
   'function isRenewer(address) view returns (bool)',
   'function pendingRenewers(address) view returns (uint256)',
   'function RENEWER_WINDOW() view returns (uint256)',
+  'function verifierStatus(address) view returns (uint8)',
+  'function pendingVerifiers(address) view returns (uint256)',
+  'function VERIFIER_WINDOW() view returns (uint256)',
   'function refundsOwed(address) view returns (uint256)',
   'function usdc() view returns (address)',
   'function feesAccrued() view returns (uint256)',
@@ -149,6 +158,7 @@ export type VaultEvent = Where &
     | { kind: 'swept'; to: Address; amount: number }
     | { kind: 'refund'; buyer: Address; amount: number; claimed: boolean }
     | { kind: 'renewer'; change: RenewerChange; renewer: Address; activatesAt: number | null }
+    | { kind: 'verifier'; change: VerifierChange; verifier: Address; activatesAt: number | null }
     | { kind: 'admin'; change: AdminChange; amount: number | null; to: Address | null }
   )
 
@@ -239,7 +249,7 @@ async function fromSubgraph(client: Client, url: string, relayer: Address | null
   if (from > to) return []
   const where = { block_gte: from.toString(), block_lte: to.toString() }
   const base = 'block logIndex timestamp tx'
-  const [bought, redeemed, cancelled, swept, refunds, renewers, admin] = await Promise.all([
+  const [bought, redeemed, cancelled, swept, refunds, renewers, verifiers, admin] = await Promise.all([
     indexedAll<Row & { batch: Hex; buyer: Address; amount: string; count: string }>(url, 'Purchase', 'purchases', `${base} batch buyer amount count`, where, at),
     indexedAll<Row & { batch: Hex; labels: string[]; durations: string[]; spent: string; refunded: string; sender: Address }>(
       url,
@@ -253,6 +263,7 @@ async function fromSubgraph(client: Client, url: string, relayer: Address | null
     indexedAll<Row & { to: Address; amount: string }>(url, 'FeeSweep', 'feeSweeps', `${base} to amount`, where, at),
     indexedAll<Row & { kind: string; buyer: Address; amount: string }>(url, 'Refund', 'refunds', `${base} kind buyer amount`, where, at),
     indexedAll<Row & { kind: RenewerChange; renewer: Address; activatesAt: string | null }>(url, 'RenewerChange', 'renewerChanges', `${base} kind renewer activatesAt`, where, at),
+    indexedAll<Row & { kind: VerifierChange; verifier: Address; activatesAt: string | null }>(url, 'VerifierChange', 'verifierChanges', `${base} kind verifier activatesAt`, where, at),
     indexedAll<Row & { kind: string; amount: string | null; to: Address | null }>(url, 'AdminChange', 'adminChanges', `${base} kind amount to`, where, at),
   ])
   const isRelayer = (sender: Address) => !!relayer && getAddress(sender) === relayer
@@ -279,9 +290,12 @@ async function fromSubgraph(client: Client, url: string, relayer: Address | null
     ...swept.map((r): VaultEvent => ({ ...place(r), kind: 'swept', to: getAddress(r.to), amount: Number(r.amount) })),
     ...refunds.map((r): VaultEvent => ({ ...place(r), kind: 'refund', buyer: getAddress(r.buyer), amount: Number(r.amount), claimed: r.kind === 'claimed' })),
     ...renewers.map((r): VaultEvent => ({ ...place(r), kind: 'renewer', change: r.kind, renewer: getAddress(r.renewer), activatesAt: r.activatesAt === null ? null : Number(r.activatesAt) })),
+    ...verifiers.map((r): VaultEvent => ({ ...place(r), kind: 'verifier', change: r.kind, verifier: getAddress(r.verifier), activatesAt: r.activatesAt === null ? null : Number(r.activatesAt) })),
     ...admin.map((r): VaultEvent => ({ ...place(r), kind: 'admin', change: ADMIN[r.kind], amount: r.amount === null ? null : Number(r.amount), to: r.to ? getAddress(r.to) : null })),
   ]
 }
+
+const VERIFIER_CHANGE = { VerifierAdded: 'added', VerifierCancelled: 'cancelled', VerifierRemoved: 'removed', VerifierFrozen: 'frozen', VerifierUnfrozen: 'unfrozen' } as const
 
 /** The vault's events between two blocks from the chain's logs, oldest first, each with its time and (for a redemption) who sent it. */
 async function readChain(client: Client, cfg: StatsConfig, from: bigint, to: bigint): Promise<VaultEvent[]> {
@@ -337,6 +351,14 @@ async function readChain(client: Client, cfg: StatsConfig, from: bigint, to: big
           return { ...where, kind: 'renewer', change: 'cancelled', renewer: l.args.renewer, activatesAt: null }
         case 'RenewerRemoved':
           return { ...where, kind: 'renewer', change: 'removed', renewer: l.args.renewer, activatesAt: null }
+        case 'VerifierProposed':
+          return { ...where, kind: 'verifier', change: 'proposed', verifier: l.args.verifier, activatesAt: Number(l.args.activatesAt) }
+        case 'VerifierAdded':
+        case 'VerifierCancelled':
+        case 'VerifierRemoved':
+        case 'VerifierFrozen':
+        case 'VerifierUnfrozen':
+          return { ...where, kind: 'verifier', change: VERIFIER_CHANGE[l.eventName], verifier: l.args.verifier, activatesAt: null }
         case 'MaxCodeAmountSet':
           return { ...where, kind: 'admin', change: 'limit', amount: Number(l.args.amount), to: null }
         case 'Paused':
@@ -494,6 +516,8 @@ export function summarise(history: VaultEvent[], opts: { now: number; fee: numbe
       activity.push({ kind: 'refund', at: e.at, tx: e.tx, who: e.buyer, amount: e.amount, claimed: e.claimed })
     } else if (e.kind === 'renewer') {
       activity.push({ kind: 'renewer', at: e.at, tx: e.tx, who: e.renewer, change: e.change, activatesAt: e.activatesAt })
+    } else if (e.kind === 'verifier') {
+      activity.push({ kind: 'verifier', at: e.at, tx: e.tx, who: e.verifier, change: e.change, activatesAt: e.activatesAt })
     } else {
       activity.push({ kind: 'admin', at: e.at, tx: e.tx, who: e.to, change: e.change, amount: e.amount })
     }
@@ -619,29 +643,58 @@ async function owedNow(client: Client, cfg: StatsConfig, all: VaultEvent[]): Pro
   return { total: owing.reduce((sum, b) => sum + b.amount, 0), buyers: owing.sort((a, b) => b.amount - a.amount) }
 }
 
+/** The vault's `VerifierStatus`, by its number. 0 is a verifier that was never listed or frozen. */
+const VERIFIER_STATUS: (VerifierStatus | null)[] = [null, 'listed', 'delisted', 'frozen']
+/** What the vault's own ECDSA check is called where verifiers are listed by address. */
+const ECDSA_NAME = 'ECDSA, built in'
+
 /**
- * The owner, any ownership handover, and the renewers: every address the vault's renewer events
- * have named, plus the ENS contracts, read from the vault as it stands now.
+ * The owner, any ownership handover, the renewers and the signature schemes: every address the
+ * vault's renewer and verifier events have named, plus the ENS contracts and the vault's own ECDSA
+ * check, read from the vault as it stands now. Events alone can't say what is pending: a freeze
+ * withdraws a proposal without a cancel event, and a lapsed proposal stays in the vault.
  */
 async function governanceNow(client: Client, cfg: StatsConfig, all: VaultEvent[]): Promise<NonNullable<Stats['governance']>> {
   const call = { address: cfg.vault, abi: vaultAbi } as const
   const known = addresses[(cfg.chainId === 31337 ? 1 : cfg.chainId) as keyof typeof addresses] as { ethRegistrar: Address; ethRenewerV1: Address } | undefined
   const names = new Map<Address, string>(known ? [[getAddress(known.ethRegistrar), 'ENS ETHRegistrar'], [getAddress(known.ethRenewerV1), 'ENS ETHRenewerV1']] : [])
   const seen = [...new Set([...names.keys(), ...all.flatMap((e) => (e.kind === 'renewer' ? [getAddress(e.renewer)] : []))])]
-  const [owner, pendingOwner, window, active, pending] = await Promise.all([
+  const schemes = [...new Set([zeroAddress, ...all.flatMap((e) => (e.kind === 'verifier' ? [getAddress(e.verifier)] : []))])]
+  const [owner, pendingOwner, window, active, pending, schemeWindow, statuses, schemePending] = await Promise.all([
     client.readContract({ ...call, functionName: 'owner' }),
     client.readContract({ ...call, functionName: 'pendingOwner' }),
     client.readContract({ ...call, functionName: 'RENEWER_WINDOW' }),
     pooled(seen, 8, (a) => client.readContract({ ...call, functionName: 'isRenewer', args: [a] })),
     pooled(seen, 8, (a) => client.readContract({ ...call, functionName: 'pendingRenewers', args: [a] })),
+    client.readContract({ ...call, functionName: 'VERIFIER_WINDOW' }),
+    pooled(schemes, 8, (a) => client.readContract({ ...call, functionName: 'verifierStatus', args: [a] })),
+    pooled(schemes, 8, (a) => client.readContract({ ...call, functionName: 'pendingVerifiers', args: [a] })),
   ])
   const name = (a: Address) => names.get(a) ?? null
+  const schemeName = (a: Address) => (a === zeroAddress ? ECDSA_NAME : null)
   return {
     owner,
     pendingOwner: /^0x0+$/.test(pendingOwner) ? null : pendingOwner,
     renewers: seen.filter((_, i) => active[i]).map((address) => ({ address, name: name(address) })),
     proposals: seen.flatMap((address, i) =>
       pending[i] > 0n ? [{ address, name: name(address), activatesAt: Number(pending[i]), closesAt: Number(pending[i] + window) }] : [],
+    ),
+    verifiers: schemes.flatMap((address, i) => {
+      const status = VERIFIER_STATUS[statuses[i]]
+      return status ? [{ address, name: schemeName(address), status }] : []
+    }),
+    verifierProposals: schemes.flatMap((address, i) =>
+      schemePending[i] > 0n
+        ? [
+            {
+              address,
+              name: schemeName(address),
+              activatesAt: Number(schemePending[i]),
+              closesAt: Number(schemePending[i] + schemeWindow),
+              does: VERIFIER_STATUS[statuses[i]] === 'frozen' ? ('unfreeze' as const) : ('list' as const),
+            },
+          ]
+        : [],
     ),
   }
 }

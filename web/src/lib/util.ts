@@ -14,6 +14,8 @@ const REVERT_TEXT: Record<string, string> = {
   InsufficientBalance: 'That is more than the code is worth.',
   NotBuyer: 'Only the buyer can cancel this code.',
   IsPaused: 'New claim codes are paused right now.',
+  NotVerifier: 'This kind of code isn’t on sale right now.',
+  FrozenVerifier: 'This kind of code is on hold right now. Its buyer can still cancel it for a refund.',
   ERC20InsufficientBalance: 'Not enough USDC in your wallet.',
   ERC20InsufficientAllowance: 'The ENS price changed since your quote. Try again.',
 }

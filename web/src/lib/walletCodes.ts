@@ -1,7 +1,7 @@
 import { type Address, concat, type Hex, keccak256, numberToBytes, toBytes } from 'viem'
 import { ALPHABET, keyForSecret, SECRET } from './code'
 import { CHAIN_ID, VAULT } from './config'
-import { merkleRoot } from './merkle'
+import { ecdsaRoot } from './merkle'
 
 /**
  * Codes recoverable by the buyer.
@@ -62,7 +62,7 @@ export function walletSecret(master: Hex, index: number): string {
  */
 export function rebuilds(master: Hex, purchase: { root: Hex; count: number }, first: number): boolean {
   const secrets = Array.from({ length: purchase.count }, (_, i) => walletSecret(master, first + i))
-  return merkleRoot(secrets.map((s) => keyForSecret(s).address)) === purchase.root
+  return ecdsaRoot(secrets.map((s) => keyForSecret(s).address)) === purchase.root
 }
 
 /**

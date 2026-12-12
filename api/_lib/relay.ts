@@ -11,6 +11,7 @@ import {
   isHex,
   keccak256,
   parseGwei,
+  zeroAddress,
   type Address,
   type Hex,
   type LocalAccount,
@@ -39,7 +40,12 @@ export type RelayConfig = {
   maxFeePerGas: bigint
   /** Pages allowed to call this. Empty: any (the local fork). */
   origins: string[]
+  /** The signature schemes whose codes the relayer pays for, by verifier address. */
+  schemes: Address[]
 }
+
+/** The schemes relayed at launch: ECDSA alone, which the vault checks itself and names by the zero address. */
+export const RELAYED_SCHEMES: Address[] = [zeroAddress]
 
 const DEFAULT_RPCS: Record<number, string[]> = {
   1: ['https://ethereum-rpc.publicnode.com', 'https://eth.merkle.io'],
@@ -64,6 +70,7 @@ export function configFromEnv(env: Record<string, string | undefined>): RelayCon
     account,
     maxFeePerGas: parseGwei(env.RELAYER_MAX_FEE_GWEI || DEFAULT_MAX_FEE_GWEI[chainId] || '3'),
     origins: list(env.RELAYER_ORIGINS),
+    schemes: RELAYED_SCHEMES,
   }
 }
 
@@ -99,18 +106,25 @@ export const redeemAbi = [
           { name: 'deadline', type: 'uint256' },
         ],
       },
-      { name: 'sig', type: 'bytes' },
+      { name: 'verifier', type: 'address' },
+      { name: 'key', type: 'bytes' },
+      { name: 'signature', type: 'bytes' },
       { name: 'proof', type: 'bytes32[]' },
     ],
     outputs: [],
   },
-  ...['BadCodeSignature', 'BadRenewals', 'CodeUsed', 'InsufficientBalance', 'NotRenewer', 'Overspent', 'SignatureExpired', 'UnknownCode', 'WrongRelayer'].map(
+  ...['BadCodeSignature', 'BadRenewals', 'CodeUsed', 'FrozenVerifier', 'InsufficientBalance', 'NotRenewer', 'Overspent', 'SignatureExpired', 'UnknownCode', 'WrongRelayer'].map(
     (name) => ({ type: 'error', name, inputs: [] }) as const,
   ),
 ] as const
 
 type RedeemArgs = readonly [
   { buyer: Address; root: Hex; index: bigint; renewals: { renewer: Address; label: string; duration: bigint }[]; maxAmount: bigint; relayer: Address; deadline: bigint },
+  /** The code's scheme. */
+  Address,
+  /** The code's key, as its scheme reads it. */
+  Hex,
+  /** The key's signature. */
   Hex,
   Hex[],
 ]
@@ -160,11 +174,14 @@ const bytes = (v: unknown, length: number): Hex => {
   return v
 }
 
-/** Read a request body into the vault's arguments, refusing anything out of shape. */
-export function parseRedeem(body: unknown, relayer: Address, now: number): RedeemArgs {
+/**
+ * Read a request body into the vault's arguments, refusing anything out of shape. `schemes` are the
+ * verifiers the relayer pays for; a code under any other is refused before anything is read onchain.
+ */
+export function parseRedeem(body: unknown, relayer: Address, now: number, schemes: Address[] = RELAYED_SCHEMES): RedeemArgs {
   const bad = () => new Refused(400, 'bad_request', 'The request is not valid.')
   if (!body || typeof body !== 'object') throw bad()
-  const { redeem, signature, proof } = body as Record<string, unknown>
+  const { redeem, verifier, key, signature, proof } = body as Record<string, unknown>
   if (!redeem || typeof redeem !== 'object' || !Array.isArray(proof) || proof.length > MAX_PROOF) throw bad()
   const r = redeem as Record<string, unknown>
   if (!Array.isArray(r.renewals) || r.renewals.length === 0 || r.renewals.length > MAX_NAMES) throw bad()
@@ -187,7 +204,10 @@ export function parseRedeem(body: unknown, relayer: Address, now: number): Redee
   if (message.relayer !== relayer) throw new Refused(400, 'wrong_relayer', 'This confirmation was made for a different relayer. Reload the page and try again.')
   if (message.deadline < BigInt(now + MIN_DEADLINE_AHEAD)) throw new Refused(400, 'expired', 'This confirmation timed out. Try again.')
   if (message.deadline > BigInt(now + MAX_DEADLINE_AHEAD)) throw bad()
-  return [message, bytes(signature, 65), proof.map((p) => bytes(p, 32))]
+  const scheme = address(verifier)
+  if (!schemes.includes(scheme)) throw new Refused(400, 'unsupported_scheme', 'This kind of code can’t be renewed without a wallet.')
+  // Every relayed scheme so far is ECDSA: the key is an address and the signature is 65 bytes.
+  return [message, scheme, bytes(key, 20), bytes(signature, 65), proof.map((p) => bytes(p, 32))]
 }
 
 // ---------------------------------------------------------------------------- the whole code
@@ -340,7 +360,7 @@ export async function info(cfg: RelayConfig) {
   }
   const signer = await signerWorks(cfg.account)
   const { funded, affordable } = availability
-  return { enabled: signer && funded && affordable, chainId: cfg.chainId, vault: cfg.vault, relayer: cfg.account.address, signer, funded, affordable }
+  return { enabled: signer && funded && affordable, chainId: cfg.chainId, vault: cfg.vault, relayer: cfg.account.address, schemes: cfg.schemes, signer, funded, affordable }
 }
 
 async function relay(request: Request, cfg: RelayConfig): Promise<{ hash: Hex }> {
@@ -359,7 +379,7 @@ async function relay(request: Request, cfg: RelayConfig): Promise<{ hash: Hex }>
   } catch {
     throw new Refused(400, 'bad_request', 'The request is not valid.')
   }
-  const args = parseRedeem(body, account.address, Math.floor(Date.now() / 1000))
+  const args = parseRedeem(body, account.address, Math.floor(Date.now() / 1000), cfg.schemes)
   const key = `${args[0].buyer}:${args[0].root}:${args[0].index}`.toLowerCase()
   const now = Date.now()
   for (const [k, v] of recent) if (now - v.at > RECENT_MS) recent.delete(k)

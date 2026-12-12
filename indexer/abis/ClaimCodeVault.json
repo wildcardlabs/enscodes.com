@@ -141,6 +141,32 @@
  },
  {
   "type": "function",
+  "name": "VERIFIER_DELAY",
+  "inputs": [],
+  "outputs": [
+   {
+    "name": "",
+    "type": "uint256",
+    "internalType": "uint256"
+   }
+  ],
+  "stateMutability": "view"
+ },
+ {
+  "type": "function",
+  "name": "VERIFIER_WINDOW",
+  "inputs": [],
+  "outputs": [
+   {
+    "name": "",
+    "type": "uint256",
+    "internalType": "uint256"
+   }
+  ],
+  "stateMutability": "view"
+ },
+ {
+  "type": "function",
   "name": "acceptOwnership",
   "inputs": [],
   "outputs": [],
@@ -152,6 +178,19 @@
   "inputs": [
    {
     "name": "renewer",
+    "type": "address",
+    "internalType": "address"
+   }
+  ],
+  "outputs": [],
+  "stateMutability": "nonpayable"
+ },
+ {
+  "type": "function",
+  "name": "activateVerifier",
+  "inputs": [
+   {
+    "name": "verifier",
     "type": "address",
     "internalType": "address"
    }
@@ -258,6 +297,19 @@
  },
  {
   "type": "function",
+  "name": "cancelVerifier",
+  "inputs": [
+   {
+    "name": "verifier",
+    "type": "address",
+    "internalType": "address"
+   }
+  ],
+  "outputs": [],
+  "stateMutability": "nonpayable"
+ },
+ {
+  "type": "function",
   "name": "claimRefund",
   "inputs": [],
   "outputs": [],
@@ -268,9 +320,14 @@
   "name": "create",
   "inputs": [
    {
-    "name": "codes",
-    "type": "address[]",
-    "internalType": "address[]"
+    "name": "verifier",
+    "type": "address",
+    "internalType": "address"
+   },
+   {
+    "name": "keyHashes",
+    "type": "bytes32[]",
+    "internalType": "bytes32[]"
    },
    {
     "name": "amount",
@@ -292,9 +349,14 @@
   "name": "createWithPermit",
   "inputs": [
    {
-    "name": "codes",
-    "type": "address[]",
-    "internalType": "address[]"
+    "name": "verifier",
+    "type": "address",
+    "internalType": "address"
+   },
+   {
+    "name": "keyHashes",
+    "type": "bytes32[]",
+    "internalType": "bytes32[]"
    },
    {
     "name": "amount",
@@ -307,19 +369,9 @@
     "internalType": "uint256"
    },
    {
-    "name": "v",
-    "type": "uint8",
-    "internalType": "uint8"
-   },
-   {
-    "name": "r",
-    "type": "bytes32",
-    "internalType": "bytes32"
-   },
-   {
-    "name": "s",
-    "type": "bytes32",
-    "internalType": "bytes32"
+    "name": "permitSignature",
+    "type": "bytes",
+    "internalType": "bytes"
    }
   ],
   "outputs": [
@@ -399,6 +451,19 @@
    }
   ],
   "stateMutability": "view"
+ },
+ {
+  "type": "function",
+  "name": "freezeVerifier",
+  "inputs": [
+   {
+    "name": "verifier",
+    "type": "address",
+    "internalType": "address"
+   }
+  ],
+  "outputs": [],
+  "stateMutability": "nonpayable"
  },
  {
   "type": "function",
@@ -518,6 +583,25 @@
  },
  {
   "type": "function",
+  "name": "keyHashOf",
+  "inputs": [
+   {
+    "name": "key",
+    "type": "bytes",
+    "internalType": "bytes"
+   }
+  ],
+  "outputs": [
+   {
+    "name": "",
+    "type": "bytes32",
+    "internalType": "bytes32"
+   }
+  ],
+  "stateMutability": "pure"
+ },
+ {
+  "type": "function",
   "name": "leafOf",
   "inputs": [
    {
@@ -526,9 +610,14 @@
     "internalType": "uint256"
    },
    {
-    "name": "code",
+    "name": "verifier",
     "type": "address",
     "internalType": "address"
+   },
+   {
+    "name": "keyHash",
+    "type": "bytes32",
+    "internalType": "bytes32"
    }
   ],
   "outputs": [
@@ -620,10 +709,42 @@
  },
  {
   "type": "function",
+  "name": "pendingVerifiers",
+  "inputs": [
+   {
+    "name": "verifier",
+    "type": "address",
+    "internalType": "address"
+   }
+  ],
+  "outputs": [
+   {
+    "name": "activatesAt",
+    "type": "uint256",
+    "internalType": "uint256"
+   }
+  ],
+  "stateMutability": "view"
+ },
+ {
+  "type": "function",
   "name": "proposeRenewer",
   "inputs": [
    {
     "name": "renewer",
+    "type": "address",
+    "internalType": "address"
+   }
+  ],
+  "outputs": [],
+  "stateMutability": "nonpayable"
+ },
+ {
+  "type": "function",
+  "name": "proposeVerifier",
+  "inputs": [
+   {
+    "name": "verifier",
     "type": "address",
     "internalType": "address"
    }
@@ -695,7 +816,17 @@
     ]
    },
    {
-    "name": "sig",
+    "name": "verifier",
+    "type": "address",
+    "internalType": "address"
+   },
+   {
+    "name": "key",
+    "type": "bytes",
+    "internalType": "bytes"
+   },
+   {
+    "name": "signature",
     "type": "bytes",
     "internalType": "bytes"
    },
@@ -755,6 +886,19 @@
  },
  {
   "type": "function",
+  "name": "removeVerifier",
+  "inputs": [
+   {
+    "name": "verifier",
+    "type": "address",
+    "internalType": "address"
+   }
+  ],
+  "outputs": [],
+  "stateMutability": "nonpayable"
+ },
+ {
+  "type": "function",
   "name": "renounceOwnership",
   "inputs": [],
   "outputs": [],
@@ -765,9 +909,14 @@
   "name": "rootOf",
   "inputs": [
    {
-    "name": "codes",
-    "type": "address[]",
-    "internalType": "address[]"
+    "name": "verifier",
+    "type": "address",
+    "internalType": "address"
+   },
+   {
+    "name": "keyHashes",
+    "type": "bytes32[]",
+    "internalType": "bytes32[]"
    }
   ],
   "outputs": [
@@ -833,6 +982,25 @@
   "stateMutability": "view"
  },
  {
+  "type": "function",
+  "name": "verifierStatus",
+  "inputs": [
+   {
+    "name": "verifier",
+    "type": "address",
+    "internalType": "address"
+   }
+  ],
+  "outputs": [
+   {
+    "name": "",
+    "type": "uint8",
+    "internalType": "enum ClaimCodeVault.VerifierStatus"
+   }
+  ],
+  "stateMutability": "view"
+ },
+ {
   "type": "event",
   "name": "Cancelled",
   "inputs": [
@@ -875,6 +1043,12 @@
    },
    {
     "name": "buyer",
+    "type": "address",
+    "indexed": true,
+    "internalType": "address"
+   },
+   {
+    "name": "verifier",
     "type": "address",
     "indexed": true,
     "internalType": "address"
@@ -930,10 +1104,10 @@
   "name": "Issued",
   "inputs": [
    {
-    "name": "code",
-    "type": "address",
+    "name": "keyHash",
+    "type": "bytes32",
     "indexed": true,
-    "internalType": "address"
+    "internalType": "bytes32"
    },
    {
     "name": "id",
@@ -1018,10 +1192,10 @@
     "internalType": "bytes32"
    },
    {
-    "name": "code",
-    "type": "address",
+    "name": "keyHash",
+    "type": "bytes32",
     "indexed": true,
-    "internalType": "address"
+    "internalType": "bytes32"
    },
    {
     "name": "index",
@@ -1170,8 +1344,97 @@
   "anonymous": false
  },
  {
+  "type": "event",
+  "name": "VerifierAdded",
+  "inputs": [
+   {
+    "name": "verifier",
+    "type": "address",
+    "indexed": true,
+    "internalType": "address"
+   }
+  ],
+  "anonymous": false
+ },
+ {
+  "type": "event",
+  "name": "VerifierCancelled",
+  "inputs": [
+   {
+    "name": "verifier",
+    "type": "address",
+    "indexed": true,
+    "internalType": "address"
+   }
+  ],
+  "anonymous": false
+ },
+ {
+  "type": "event",
+  "name": "VerifierFrozen",
+  "inputs": [
+   {
+    "name": "verifier",
+    "type": "address",
+    "indexed": true,
+    "internalType": "address"
+   }
+  ],
+  "anonymous": false
+ },
+ {
+  "type": "event",
+  "name": "VerifierProposed",
+  "inputs": [
+   {
+    "name": "verifier",
+    "type": "address",
+    "indexed": true,
+    "internalType": "address"
+   },
+   {
+    "name": "activatesAt",
+    "type": "uint256",
+    "indexed": false,
+    "internalType": "uint256"
+   }
+  ],
+  "anonymous": false
+ },
+ {
+  "type": "event",
+  "name": "VerifierRemoved",
+  "inputs": [
+   {
+    "name": "verifier",
+    "type": "address",
+    "indexed": true,
+    "internalType": "address"
+   }
+  ],
+  "anonymous": false
+ },
+ {
+  "type": "event",
+  "name": "VerifierUnfrozen",
+  "inputs": [
+   {
+    "name": "verifier",
+    "type": "address",
+    "indexed": true,
+    "internalType": "address"
+   }
+  ],
+  "anonymous": false
+ },
+ {
   "type": "error",
   "name": "AlreadyRenewer",
+  "inputs": []
+ },
+ {
+  "type": "error",
+  "name": "AlreadyVerifier",
   "inputs": []
  },
  {
@@ -1211,6 +1474,11 @@
  },
  {
   "type": "error",
+  "name": "CannotFreeze",
+  "inputs": []
+ },
+ {
+  "type": "error",
   "name": "CannotRenounce",
   "inputs": []
  },
@@ -1221,30 +1489,8 @@
  },
  {
   "type": "error",
-  "name": "ECDSAInvalidSignature",
+  "name": "FrozenVerifier",
   "inputs": []
- },
- {
-  "type": "error",
-  "name": "ECDSAInvalidSignatureLength",
-  "inputs": [
-   {
-    "name": "length",
-    "type": "uint256",
-    "internalType": "uint256"
-   }
-  ]
- },
- {
-  "type": "error",
-  "name": "ECDSAInvalidSignatureS",
-  "inputs": [
-   {
-    "name": "s",
-    "type": "bytes32",
-    "internalType": "bytes32"
-   }
-  ]
  },
  {
   "type": "error",
@@ -1263,7 +1509,22 @@
  },
  {
   "type": "error",
+  "name": "NoRenewerCode",
+  "inputs": []
+ },
+ {
+  "type": "error",
+  "name": "NoVerifierCode",
+  "inputs": []
+ },
+ {
+  "type": "error",
   "name": "NotRenewer",
+  "inputs": []
+ },
+ {
+  "type": "error",
+  "name": "NotVerifier",
   "inputs": []
  },
  {
@@ -1343,6 +1604,11 @@
  {
   "type": "error",
   "name": "UnknownCode",
+  "inputs": []
+ },
+ {
+  "type": "error",
+  "name": "VerifierNotReady",
   "inputs": []
  },
  {

@@ -14,13 +14,13 @@ import { useCopyFeedback } from '@/hooks/use-copy-feedback'
 import { codeFor, keyForSecret, redeemLink } from '@/lib/code'
 import { publicClient, RENEWERS, SITE_HOST, USDC, VAULT_DEPLOY_BLOCK } from '@/lib/config'
 import { cleanAmount, fmtBalance, fmtDelivered, fmtUsdc, fmtUsdcExact, parseUsdc } from '@/lib/format'
-import { merkleRoot } from '@/lib/merkle'
+import { ECDSA_SCHEME, ecdsaKeyHash, ecdsaRoot, merkleProof } from '@/lib/merkle'
 import { passkeysAvailable, prfSupport } from '@/lib/passkey'
 import { soldLengths } from '@/lib/pricing'
 import { errorMessage } from '@/lib/util'
 import { celebrate } from '@/lib/celebrate'
 import { cn } from '@/lib/utils'
-import { batchId, createCodes, maxBatch, maxCodeAmount, protocolFee, purchasesBy, readBatch, usdcBalance, type WalletStep } from '@/lib/vault'
+import { acceptsCode, batchId, createCodes, maxBatch, maxCodeAmount, protocolFee, purchasesBy, readBatch, usdcBalance, type WalletStep } from '@/lib/vault'
 import { sameAccount, useWallet } from '@/lib/wallet'
 import { isMobile } from '@/lib/walletconnect'
 import { forget, madeAny, masterOf, walletSecret } from '@/lib/walletCodes'
@@ -109,7 +109,7 @@ export default function Buy({ go }: { go: Go }) {
     let askedPasskey = !master
     master ??= await passkey.ask('buy', connected.address)
     if (!master) return
-    let root: ReturnType<typeof merkleRoot> | null = null
+    let root: ReturnType<typeof ecdsaRoot> | null = null
     try {
       await sameAccount(connected)
       setStage('Preparing your codes…')
@@ -134,7 +134,7 @@ export default function Buy({ go }: { go: Go }) {
       const secrets = Array.from({ length: qty }, (_, i) => walletSecret(chosen, start + i))
       // Only the addresses of the codes' keys go onchain, committed together as one purchase.
       const addresses = secrets.map((s) => keyForSecret(s).address)
-      root = merkleRoot(addresses)
+      root = ecdsaRoot(addresses)
       // Each wallet request is its own step, started by a tap. A phone browser opens the wallet app
       // only right after one: a request sent on its own (the purchase, once the USDC approval is
       // back) would get the browser's "open this app?" prompt instead. The first request rides on the
@@ -163,6 +163,14 @@ export default function Buy({ go }: { go: Go }) {
         )
       }
       const { block } = await createCodes(connected.client, connected.address, addresses, amount, setStage, ready)
+      // Before any code is shown, the vault is asked whether it accepts the first one's key. It
+      // always should; if it ever does not, the codes are held back and the buyer can cancel them.
+      setStage('Checking your codes…')
+      const firstCode = { buyer: connected.address, root, index: 0, verifier: ECDSA_SCHEME, key: keyForSecret(secrets[0]), proof: merkleProof(ECDSA_SCHEME, addresses.map(ecdsaKeyHash), 0) }
+      if ((await acceptsCode(firstCode)) === false) {
+        setNotice('Your purchase went through, but its codes could not be checked, so they are not shown. Cancel them from My codes for a full refund.')
+        return
+      }
       // A code ends with the block it was bought in, so it can be found again without a search.
       const where = Number(block - VAULT_DEPLOY_BLOCK)
       setDone({ codes: secrets.map((s) => codeFor(s, where)), amount })

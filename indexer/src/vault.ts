@@ -15,8 +15,14 @@ import {
   RenewerProposed,
   RenewerRemoved,
   Unpaused,
+  VerifierAdded,
+  VerifierCancelled,
+  VerifierFrozen,
+  VerifierProposed,
+  VerifierRemoved,
+  VerifierUnfrozen,
 } from '../generated/ClaimCodeVault/ClaimCodeVault'
-import { AdminChange, Cancellation, FeeSweep, Purchase, Redemption, Refund, RenewerChange } from '../generated/schema'
+import { AdminChange, Cancellation, FeeSweep, Purchase, Redemption, Refund, RenewerChange, VerifierChange } from '../generated/schema'
 
 /** One id per log: the transaction and the log's position in its block. */
 function idOf(event: ethereum.Event): Bytes {
@@ -27,6 +33,7 @@ export function handleCreated(event: Created): void {
   const e = new Purchase(idOf(event))
   e.batch = event.params.id
   e.buyer = event.params.buyer
+  e.verifier = event.params.verifier
   e.amount = event.params.amount
   e.count = event.params.count
   e.root = event.params.root
@@ -40,7 +47,7 @@ export function handleCreated(event: Created): void {
 export function handleRedeemed(event: Redeemed): void {
   const e = new Redemption(idOf(event))
   e.batch = event.params.id
-  e.code = event.params.code
+  e.keyHash = event.params.keyHash
   e.index = event.params.index
   const renewers: Bytes[] = []
   const labels: string[] = []
@@ -136,6 +143,42 @@ export function handleRenewerCancelled(event: RenewerCancelled): void {
 
 export function handleRenewerRemoved(event: RenewerRemoved): void {
   renewer(event, 'removed', event.params.renewer, null)
+}
+
+function verifier(event: ethereum.Event, kind: string, address: Bytes, activatesAt: BigInt | null): void {
+  const e = new VerifierChange(idOf(event))
+  e.kind = kind
+  e.verifier = address
+  e.activatesAt = activatesAt
+  e.block = event.block.number
+  e.logIndex = event.logIndex
+  e.timestamp = event.block.timestamp
+  e.tx = event.transaction.hash
+  e.save()
+}
+
+export function handleVerifierProposed(event: VerifierProposed): void {
+  verifier(event, 'proposed', event.params.verifier, event.params.activatesAt)
+}
+
+export function handleVerifierAdded(event: VerifierAdded): void {
+  verifier(event, 'added', event.params.verifier, null)
+}
+
+export function handleVerifierCancelled(event: VerifierCancelled): void {
+  verifier(event, 'cancelled', event.params.verifier, null)
+}
+
+export function handleVerifierRemoved(event: VerifierRemoved): void {
+  verifier(event, 'removed', event.params.verifier, null)
+}
+
+export function handleVerifierFrozen(event: VerifierFrozen): void {
+  verifier(event, 'frozen', event.params.verifier, null)
+}
+
+export function handleVerifierUnfrozen(event: VerifierUnfrozen): void {
+  verifier(event, 'unfrozen', event.params.verifier, null)
 }
 
 function admin(event: ethereum.Event, kind: string, amount: BigInt | null, from: Bytes | null, to: Bytes | null): void {

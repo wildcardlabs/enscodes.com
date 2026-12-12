@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { keccak256, parseGwei, recoverTransactionAddress, serializeTransaction, type Hex } from 'viem'
 import { generatePrivateKey, privateKeyToAccount, sign } from 'viem/accounts'
 import { solve, type Pricing } from 'ens-budget'
-import { configFromEnv, parseRedeem, unspent } from './relay.js'
+import { configFromEnv, parseRedeem, RELAYED_SCHEMES, unspent } from './relay.js'
 import { kmsAccount, parseDerSignature } from './signer.js'
 
 const KEY = generatePrivateKey()
@@ -64,12 +64,16 @@ const good = () => ({
     relayer: RELAYER,
     deadline: String(now + 1800),
   },
+  verifier: '0x0000000000000000000000000000000000000000',
+  key: '0x70997970C51812dc3A010C7d01b50e0d17dc79C8',
   signature: `0x${'11'.repeat(65)}`,
   proof: [`0x${'22'.repeat(32)}`],
 })
 
 test('a well-formed request becomes the vault arguments', () => {
-  const [r, sig, proof] = parseRedeem(good(), RELAYER, now)
+  const [r, verifier, key, sig, proof] = parseRedeem(good(), RELAYER, now)
+  assert.equal(verifier, '0x0000000000000000000000000000000000000000')
+  assert.equal(key, '0x70997970C51812dc3A010C7d01b50e0d17dc79C8')
   assert.equal(r.index, 3n)
   assert.equal(r.renewals[0].duration, 86400n)
   assert.equal(r.maxAmount, 5_000_000n)
@@ -89,11 +93,30 @@ test('requests out of shape or for another relayer are refused', () => {
     ['index past 255', (b) => ((b.redeem.index = '256'), b)],
     ['a number, not a string', (b) => (((b.redeem as Record<string, unknown>).maxAmount = 5), b)],
     ['short signature', (b) => ((b.signature = '0x1234'), b)],
+    ['a longer signature', (b) => ((b.signature = `0x${'11'.repeat(66)}`), b)],
+    ['no scheme', (b) => (delete (b as Record<string, unknown>).verifier, b)],
+    ['a scheme that is not an address', (b) => ((b.verifier = '0x1234'), b)],
+    ['no key', (b) => (delete (b as Record<string, unknown>).key, b)],
+    ['a key padded to a word', (b) => ((b.key = `0x${'00'.repeat(12)}70997970C51812dc3A010C7d01b50e0d17dc79C8`), b)],
+    ['a key that is not hex', (b) => ((b.key = 'namepass'), b)],
     ['long proof', (b) => ((b.proof = Array(17).fill(b.proof[0])), b)],
     ['empty label', (b) => ((b.redeem.renewals[0].label = ''), b)],
     ['not an object', () => 'x'],
   ]
   for (const [name, change] of cases) assert.throws(() => parseRedeem(change(good()), RELAYER, now), name)
+})
+
+test('only the schemes the relayer pays for are relayed', () => {
+  assert.deepEqual(RELAYED_SCHEMES, ['0x0000000000000000000000000000000000000000'])
+  assert.deepEqual(configFromEnv({ VITE_CHAIN_ID: '11155111', VITE_VAULT: '0x142510eecbb2d75fd0e463a6af08579b2355f74c' }).schemes, RELAYED_SCHEMES)
+  const other = good()
+  other.verifier = '0x4de6526D75064ecC8FbCDB26a06B3E4473edEd61'
+  assert.throws(
+    () => parseRedeem(other, RELAYER, now),
+    (err: unknown) => (err as { code?: string }).code === 'unsupported_scheme',
+  )
+  // A relayer set up to pay for that scheme takes it.
+  assert.equal(parseRedeem(other, RELAYER, now, ['0x4de6526D75064ecC8FbCDB26a06B3E4473edEd61'])[1], '0x4de6526D75064ecC8FbCDB26a06B3E4473edEd61')
 })
 
 test('the site\'s own range of deadlines and names is accepted', () => {

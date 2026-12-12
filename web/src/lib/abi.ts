@@ -106,6 +106,32 @@ export const vaultAbi = [
   },
   {
     "type": "function",
+    "name": "VERIFIER_DELAY",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "VERIFIER_WINDOW",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "acceptOwnership",
     "inputs": [],
     "outputs": [],
@@ -117,6 +143,19 @@ export const vaultAbi = [
     "inputs": [
       {
         "name": "renewer",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "activateVerifier",
+    "inputs": [
+      {
+        "name": "verifier",
         "type": "address",
         "internalType": "address"
       }
@@ -223,6 +262,19 @@ export const vaultAbi = [
   },
   {
     "type": "function",
+    "name": "cancelVerifier",
+    "inputs": [
+      {
+        "name": "verifier",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
     "name": "claimRefund",
     "inputs": [],
     "outputs": [],
@@ -233,9 +285,14 @@ export const vaultAbi = [
     "name": "create",
     "inputs": [
       {
-        "name": "codes",
-        "type": "address[]",
-        "internalType": "address[]"
+        "name": "verifier",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "keyHashes",
+        "type": "bytes32[]",
+        "internalType": "bytes32[]"
       },
       {
         "name": "amount",
@@ -257,9 +314,14 @@ export const vaultAbi = [
     "name": "createWithPermit",
     "inputs": [
       {
-        "name": "codes",
-        "type": "address[]",
-        "internalType": "address[]"
+        "name": "verifier",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "keyHashes",
+        "type": "bytes32[]",
+        "internalType": "bytes32[]"
       },
       {
         "name": "amount",
@@ -272,19 +334,9 @@ export const vaultAbi = [
         "internalType": "uint256"
       },
       {
-        "name": "v",
-        "type": "uint8",
-        "internalType": "uint8"
-      },
-      {
-        "name": "r",
-        "type": "bytes32",
-        "internalType": "bytes32"
-      },
-      {
-        "name": "s",
-        "type": "bytes32",
-        "internalType": "bytes32"
+        "name": "permitSignature",
+        "type": "bytes",
+        "internalType": "bytes"
       }
     ],
     "outputs": [
@@ -364,6 +416,19 @@ export const vaultAbi = [
       }
     ],
     "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "freezeVerifier",
+    "inputs": [
+      {
+        "name": "verifier",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
   },
   {
     "type": "function",
@@ -483,6 +548,25 @@ export const vaultAbi = [
   },
   {
     "type": "function",
+    "name": "keyHashOf",
+    "inputs": [
+      {
+        "name": "key",
+        "type": "bytes",
+        "internalType": "bytes"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      }
+    ],
+    "stateMutability": "pure"
+  },
+  {
+    "type": "function",
     "name": "leafOf",
     "inputs": [
       {
@@ -491,9 +575,14 @@ export const vaultAbi = [
         "internalType": "uint256"
       },
       {
-        "name": "code",
+        "name": "verifier",
         "type": "address",
         "internalType": "address"
+      },
+      {
+        "name": "keyHash",
+        "type": "bytes32",
+        "internalType": "bytes32"
       }
     ],
     "outputs": [
@@ -585,10 +674,42 @@ export const vaultAbi = [
   },
   {
     "type": "function",
+    "name": "pendingVerifiers",
+    "inputs": [
+      {
+        "name": "verifier",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "activatesAt",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "proposeRenewer",
     "inputs": [
       {
         "name": "renewer",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "proposeVerifier",
+    "inputs": [
+      {
+        "name": "verifier",
         "type": "address",
         "internalType": "address"
       }
@@ -660,7 +781,17 @@ export const vaultAbi = [
         ]
       },
       {
-        "name": "sig",
+        "name": "verifier",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "key",
+        "type": "bytes",
+        "internalType": "bytes"
+      },
+      {
+        "name": "signature",
         "type": "bytes",
         "internalType": "bytes"
       },
@@ -720,6 +851,19 @@ export const vaultAbi = [
   },
   {
     "type": "function",
+    "name": "removeVerifier",
+    "inputs": [
+      {
+        "name": "verifier",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
     "name": "renounceOwnership",
     "inputs": [],
     "outputs": [],
@@ -730,9 +874,14 @@ export const vaultAbi = [
     "name": "rootOf",
     "inputs": [
       {
-        "name": "codes",
-        "type": "address[]",
-        "internalType": "address[]"
+        "name": "verifier",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "keyHashes",
+        "type": "bytes32[]",
+        "internalType": "bytes32[]"
       }
     ],
     "outputs": [
@@ -798,6 +947,25 @@ export const vaultAbi = [
     "stateMutability": "view"
   },
   {
+    "type": "function",
+    "name": "verifierStatus",
+    "inputs": [
+      {
+        "name": "verifier",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint8",
+        "internalType": "enum ClaimCodeVault.VerifierStatus"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
     "type": "event",
     "name": "Cancelled",
     "inputs": [
@@ -840,6 +1008,12 @@ export const vaultAbi = [
       },
       {
         "name": "buyer",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
+      },
+      {
+        "name": "verifier",
         "type": "address",
         "indexed": true,
         "internalType": "address"
@@ -895,10 +1069,10 @@ export const vaultAbi = [
     "name": "Issued",
     "inputs": [
       {
-        "name": "code",
-        "type": "address",
+        "name": "keyHash",
+        "type": "bytes32",
         "indexed": true,
-        "internalType": "address"
+        "internalType": "bytes32"
       },
       {
         "name": "id",
@@ -983,10 +1157,10 @@ export const vaultAbi = [
         "internalType": "bytes32"
       },
       {
-        "name": "code",
-        "type": "address",
+        "name": "keyHash",
+        "type": "bytes32",
         "indexed": true,
-        "internalType": "address"
+        "internalType": "bytes32"
       },
       {
         "name": "index",
@@ -1135,8 +1309,97 @@ export const vaultAbi = [
     "anonymous": false
   },
   {
+    "type": "event",
+    "name": "VerifierAdded",
+    "inputs": [
+      {
+        "name": "verifier",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
+    "name": "VerifierCancelled",
+    "inputs": [
+      {
+        "name": "verifier",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
+    "name": "VerifierFrozen",
+    "inputs": [
+      {
+        "name": "verifier",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
+    "name": "VerifierProposed",
+    "inputs": [
+      {
+        "name": "verifier",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
+      },
+      {
+        "name": "activatesAt",
+        "type": "uint256",
+        "indexed": false,
+        "internalType": "uint256"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
+    "name": "VerifierRemoved",
+    "inputs": [
+      {
+        "name": "verifier",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
+    "name": "VerifierUnfrozen",
+    "inputs": [
+      {
+        "name": "verifier",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
+      }
+    ],
+    "anonymous": false
+  },
+  {
     "type": "error",
     "name": "AlreadyRenewer",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "AlreadyVerifier",
     "inputs": []
   },
   {
@@ -1176,6 +1439,11 @@ export const vaultAbi = [
   },
   {
     "type": "error",
+    "name": "CannotFreeze",
+    "inputs": []
+  },
+  {
+    "type": "error",
     "name": "CannotRenounce",
     "inputs": []
   },
@@ -1186,30 +1454,8 @@ export const vaultAbi = [
   },
   {
     "type": "error",
-    "name": "ECDSAInvalidSignature",
+    "name": "FrozenVerifier",
     "inputs": []
-  },
-  {
-    "type": "error",
-    "name": "ECDSAInvalidSignatureLength",
-    "inputs": [
-      {
-        "name": "length",
-        "type": "uint256",
-        "internalType": "uint256"
-      }
-    ]
-  },
-  {
-    "type": "error",
-    "name": "ECDSAInvalidSignatureS",
-    "inputs": [
-      {
-        "name": "s",
-        "type": "bytes32",
-        "internalType": "bytes32"
-      }
-    ]
   },
   {
     "type": "error",
@@ -1228,7 +1474,22 @@ export const vaultAbi = [
   },
   {
     "type": "error",
+    "name": "NoRenewerCode",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "NoVerifierCode",
+    "inputs": []
+  },
+  {
+    "type": "error",
     "name": "NotRenewer",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "NotVerifier",
     "inputs": []
   },
   {
@@ -1308,6 +1569,11 @@ export const vaultAbi = [
   {
     "type": "error",
     "name": "UnknownCode",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "VerifierNotReady",
     "inputs": []
   },
   {
