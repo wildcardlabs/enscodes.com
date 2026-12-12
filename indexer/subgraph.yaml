@@ -9,9 +9,9 @@ dataSources:
     network: mainnet
     source:
       # One subgraph indexes one vault. Set the address and start block to the vault's own before deploying.
-      address: "0x61cc5a4aa6748e55b89e8a6d49366da96598a804"
+      address: "0x29fbe6bb7b99162279eae517c7b27b8925679a7e"
       abi: ClaimCodeVault
-      startBlock: 26445442
+      startBlock: 26614026
     mapping:
       kind: ethereum/events
       apiVersion: 0.0.9
