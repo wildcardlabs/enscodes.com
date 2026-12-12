@@ -88,4 +88,4 @@ ENS prices by the second, so the most that can be left over is less than one sec
 Yes, if the code hasn't been used. The service fee isn't refunded.
 
 **Where does the money sit in the meantime?**
-In a contract on Ethereum, not with us. It has two ways out: it pays ENS for a renewal, or it returns to the buyer. The [code is open source](https://github.com/wildcardlabs/enscodes.com) and the [contract is verified](https://etherscan.io/address/0x29fbe6bb7b99162279eae517c7b27b8925679a7e#code).
+In a contract on Ethereum, not with us. It has two ways out: it pays ENS for a renewal, or it returns to the buyer. The [code is open source](https://github.com/wildcardlabs/enscodes.com) and the [contract is verified](https://evm.now/address/0x29fbe6bb7b99162279eae517c7b27b8925679a7e/code).

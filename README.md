@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <a href="https://etherscan.io/address/0x29fbe6bb7b99162279eae517c7b27b8925679a7e#code"><img alt="Network: Ethereum" src="https://img.shields.io/badge/network-Ethereum-627eea?style=flat-square"></a>
+  <a href="https://evm.now/address/0x29fbe6bb7b99162279eae517c7b27b8925679a7e/code"><img alt="Network: Ethereum" src="https://img.shields.io/badge/network-Ethereum-627eea?style=flat-square"></a>
   <img alt="Solidity 0.8.28" src="https://img.shields.io/badge/solidity-0.8.28-343433?style=flat-square">
   <a href="https://github.com/foundry-rs/foundry"><img alt="Built with Foundry" src="https://img.shields.io/badge/built%20with-Foundry-ca9230?style=flat-square"></a>
   <a href="https://github.com/wildcardlabs/ens-budget"><img alt="Built with ens-budget" src="https://img.shields.io/badge/built%20with-ens--budget-0080bc?style=flat-square"></a>
@@ -85,7 +85,7 @@ they use it to renew any `.eth` name.
 </picture>
 
 A code's value sits in an onchain vault, not with us. It can only go to ENS for a renewal or back
-to the buyer. The vault is [`0x29fb…9a7e`](https://etherscan.io/address/0x29fbe6bb7b99162279eae517c7b27b8925679a7e#code)
+to the buyer. The vault is [`0x29fb…9a7e`](https://evm.now/address/0x29fbe6bb7b99162279eae517c7b27b8925679a7e/code)
 on Ethereum, with its source verified.
 
 <br>

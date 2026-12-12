@@ -66,8 +66,11 @@ export const DEV_ACCOUNT = Number(env.VITE_DEV_ACCOUNT || 0)
 /** How many names one code can be split across on the redeem page. The vault itself allows 10. */
 export const MAX_NAMES = 5
 
-/** Where transaction links point. The local fork has none unless VITE_EXPLORER_URL is set (e.g. a local Otterscan). */
-export const EXPLORER_URL: string | undefined = env.VITE_EXPLORER_URL || chain.blockExplorers?.default.url
+/** The explorer the site links to, where it isn't the network's usual one. It serves /tx/<hash> and /address/<address>. */
+const EXPLORERS: Record<number, string> = { 1: 'https://evm.now' }
+
+/** Where transaction and address links point. The local fork has none unless VITE_EXPLORER_URL is set (e.g. a local Otterscan). */
+export const EXPLORER_URL: string | undefined = env.VITE_EXPLORER_URL || EXPLORERS[CHAIN_ID] || chain.blockExplorers?.default.url
 
 /** Reads made in the same moment travel as one request (Multicall3), e.g. the state of every purchase on My codes. */
 export const publicClient = createPublicClient({ chain, transport: http(), batch: { multicall: true } })
