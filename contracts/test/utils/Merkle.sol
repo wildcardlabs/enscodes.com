@@ -4,29 +4,37 @@ pragma solidity 0.8.28;
 /// The vault's Merkle tree, rebuilt offchain-style for tests: leaves paired left to right, a node
 /// without a partner moves up unchanged, pairs hashed in sorted order.
 library Merkle {
-    function leaf(uint256 index, address code) internal pure returns (bytes32) {
-        return keccak256(abi.encodePacked(index, code));
+    function leaf(uint256 index, address verifier, bytes32 keyHash) internal pure returns (bytes32) {
+        return keccak256(abi.encodePacked(index, verifier, keyHash));
     }
 
     function pair(bytes32 a, bytes32 b) internal pure returns (bytes32) {
         return a < b ? keccak256(abi.encodePacked(a, b)) : keccak256(abi.encodePacked(b, a));
     }
 
-    function root(address[] memory codes) internal pure returns (bytes32) {
-        (bytes32 r,) = _walk(codes, 0);
+    function root(address verifier, bytes32[] memory keyHashes) internal pure returns (bytes32) {
+        (bytes32 r,) = _walk(verifier, keyHashes, 0);
         return r;
     }
 
-    function proof(address[] memory codes, uint256 index) internal pure returns (bytes32[] memory) {
-        (, bytes32[] memory p) = _walk(codes, index);
+    function proof(address verifier, bytes32[] memory keyHashes, uint256 index)
+        internal
+        pure
+        returns (bytes32[] memory)
+    {
+        (, bytes32[] memory p) = _walk(verifier, keyHashes, index);
         return p;
     }
 
-    function _walk(address[] memory codes, uint256 index) private pure returns (bytes32, bytes32[] memory) {
-        uint256 n = codes.length;
+    function _walk(address verifier, bytes32[] memory keyHashes, uint256 index)
+        private
+        pure
+        returns (bytes32, bytes32[] memory)
+    {
+        uint256 n = keyHashes.length;
         bytes32[] memory layer = new bytes32[](n);
         for (uint256 i; i < n; ++i) {
-            layer[i] = leaf(i, codes[i]);
+            layer[i] = leaf(i, verifier, keyHashes[i]);
         }
         bytes32[] memory path = new bytes32[](8);
         uint256 used;

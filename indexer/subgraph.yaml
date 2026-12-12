@@ -8,6 +8,7 @@ dataSources:
     name: ClaimCodeVault
     network: mainnet
     source:
+      # One subgraph indexes one vault. Set the address and start block to the vault's own before deploying.
       address: "0x61cc5a4aa6748e55b89e8a6d49366da96598a804"
       abi: ClaimCodeVault
       startBlock: 26445442
@@ -22,14 +23,15 @@ dataSources:
         - FeeSweep
         - Refund
         - RenewerChange
+        - VerifierChange
         - AdminChange
       abis:
         - name: ClaimCodeVault
           file: ./abis/ClaimCodeVault.json
       eventHandlers:
-        - event: Created(indexed bytes32,indexed address,uint256,uint256,bytes32)
+        - event: Created(indexed bytes32,indexed address,indexed address,uint256,uint256,bytes32)
           handler: handleCreated
-        - event: Redeemed(indexed bytes32,indexed address,uint256,(address,string,uint64)[],uint256,uint256)
+        - event: Redeemed(indexed bytes32,indexed bytes32,uint256,(address,string,uint64)[],uint256,uint256)
           handler: handleRedeemed
           receipt: true
         - event: Cancelled(indexed bytes32,indexed address,uint256,uint256)
@@ -48,6 +50,18 @@ dataSources:
           handler: handleRenewerCancelled
         - event: RenewerRemoved(indexed address)
           handler: handleRenewerRemoved
+        - event: VerifierProposed(indexed address,uint256)
+          handler: handleVerifierProposed
+        - event: VerifierAdded(indexed address)
+          handler: handleVerifierAdded
+        - event: VerifierCancelled(indexed address)
+          handler: handleVerifierCancelled
+        - event: VerifierRemoved(indexed address)
+          handler: handleVerifierRemoved
+        - event: VerifierFrozen(indexed address)
+          handler: handleVerifierFrozen
+        - event: VerifierUnfrozen(indexed address)
+          handler: handleVerifierUnfrozen
         - event: Paused()
           handler: handlePaused
         - event: Unpaused()

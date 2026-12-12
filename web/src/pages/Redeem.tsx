@@ -569,7 +569,7 @@ function Renewed({ s, go }: { s: Success; go: Go }) {
       <div className="mx-auto mt-5 max-w-[400px] text-left">
         <Names items={s.items} />
       </div>
-      {s.refunded > 0n && <p className="mt-4 text-[14px] text-caption">The {fmtUsdcExact(s.refunded)} left over was refunded to the code’s buyer.</p>}
+      {s.refunded > 0n && <p className="mt-4 text-[14px] text-caption">The {fmtUsdcExact(s.refunded)} left over goes back to the code’s buyer.</p>}
       <div className="mt-3">
         <Tx hash={s.hash} />
       </div>

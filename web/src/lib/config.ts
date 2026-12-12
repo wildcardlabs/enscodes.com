@@ -74,7 +74,7 @@ export const publicClient = createPublicClient({ chain, transport: http(), batch
 
 export const VAULT_DOMAIN = {
   name: 'ENS Claim Code',
-  version: '1',
+  version: '2',
   chainId: CHAIN_ID,
   verifyingContract: VAULT,
 } as const
