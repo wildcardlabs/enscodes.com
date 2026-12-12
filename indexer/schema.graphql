@@ -7,6 +7,8 @@ type Purchase @entity(immutable: true) {
   id: Bytes!
   batch: Bytes!
   buyer: Bytes!
+  "The signature scheme the codes were bought with: the zero address for the vault's own ECDSA check, otherwise a verifier contract."
+  verifier: Bytes!
   amount: BigInt!
   count: BigInt!
   root: Bytes!
@@ -19,7 +21,8 @@ type Purchase @entity(immutable: true) {
 type Redemption @entity(immutable: true) {
   id: Bytes!
   batch: Bytes!
-  code: Bytes!
+  "The hash of the code's key, which is how the vault names a code."
+  keyHash: Bytes!
   index: BigInt!
   renewers: [Bytes!]!
   labels: [String!]!
@@ -74,6 +77,18 @@ type RenewerChange @entity(immutable: true) {
   id: Bytes!
   kind: String!
   renewer: Bytes!
+  activatesAt: BigInt
+  block: BigInt!
+  logIndex: BigInt!
+  timestamp: BigInt!
+  tx: Bytes!
+}
+
+"proposed, added (listed), cancelled, removed (delisted), frozen or unfrozen. activatesAt is set for proposed only. The zero address is the vault's own ECDSA check."
+type VerifierChange @entity(immutable: true) {
+  id: Bytes!
+  kind: String!
+  verifier: Bytes!
   activatesAt: BigInt
   block: BigInt!
   logIndex: BigInt!

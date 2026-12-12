@@ -1,15 +1,15 @@
-import { type Address, type BaseError, domainSeparator, encodeAbiParameters, erc20Abi, getAddress, type Hex, isAddress, keccak256, numberToHex, parseEventLogs, parseSignature, size, type TransactionReceipt, type WalletClient } from 'viem'
+import { type Address, type BaseError, ContractFunctionRevertedError, domainSeparator, encodeAbiParameters, encodeFunctionData, erc20Abi, getAddress, type Hex, isAddress, isAddressEqual, keccak256, numberToHex, parseEventLogs, parseSignature, serializeSignature, size, type TransactionReceipt, type WalletClient, zeroAddress } from 'viem'
 import type { PrivateKeyAccount } from 'viem/accounts'
 import { vaultAbi } from './abi'
 import { format, keyForSecret, parse } from './code'
 import { indexedAll, indexedBlock, indexedTxsAt } from '../../../api/_lib/subgraphShared'
 import { chain, LOG_RANGE, publicClient, SUBGRAPH_URL, USDC, VAULT, VAULT_DEPLOY_BLOCK, VAULT_DOMAIN } from './config'
-import { merkleProof, merkleRoot } from './merkle'
+import { ECDSA_SCHEME, ecdsaKeyHash, ecdsaRoot, merkleProof, merkleRoot } from './merkle'
 import { ensureChainFor } from './wallet'
 
 /**
  * The vault keeps one record per purchase: the value of each code, how many there are, and one used
- * bit per code. A purchase is found by its buyer and the Merkle root of its codes' addresses.
+ * bit per code. A purchase is found by its buyer and the Merkle root of its codes' keys.
  */
 export type BatchState = { amount: bigint; count: number; used: bigint }
 
@@ -73,13 +73,16 @@ export async function createCodes(
   await ensureChainFor(wallet)
   // Everything the steps need is read now, together. A wallet request then goes out right after the
   // tap that starts it: a phone browser opens the wallet app without asking only shortly after a tap.
-  const [fee, allowance, code, canBatch, domain, nonce] = await Promise.all([
+  // The vault knows each code by the hash of its key: for these codes, of the key's address.
+  const keyHashes = codes.map(ecdsaKeyHash)
+  const [fee, allowance, code, canBatch, domain, nonce, bytesPermit] = await Promise.all([
     protocolFee(),
     publicClient.readContract({ address: USDC, abi: erc20Abi, functionName: 'allowance', args: [buyer, VAULT] }),
     publicClient.getCode({ address: buyer }),
     batches(wallet, buyer),
     usdcPermitDomain(),
     publicClient.readContract({ address: USDC, abi: permitAbi, functionName: 'nonces', args: [buyer] }).catch(() => null),
+    takesBytesPermit(),
   ])
   const total = (amount + fee) * BigInt(codes.length)
   // Button labels stay short: one line on a phone. The note under the button says the rest.
@@ -93,7 +96,7 @@ export async function createCodes(
   const create = async (step: WalletStep) => {
     await ready(step)
     onStep(confirmText)
-    return done(await confirmed(await wallet.writeContract({ ...base, chain: wallet.chain, functionName: 'create', args: [codes, amount] }), onStep, buying))
+    return done(await confirmed(await wallet.writeContract({ ...base, chain: wallet.chain, functionName: 'create', args: [ECDSA_SCHEME, keyHashes, amount] }), onStep, buying))
   }
 
   if (allowance >= total) return create(purchase)
@@ -104,7 +107,7 @@ export async function createCodes(
     onStep(confirmText)
     const calls = [
       { to: USDC, abi: erc20Abi, functionName: 'approve', args: [VAULT, total] },
-      { to: VAULT, abi: vaultAbi, functionName: 'create', args: [codes, amount] },
+      { to: VAULT, abi: vaultAbi, functionName: 'create', args: [ECDSA_SCHEME, keyHashes, amount] },
     ] as const
     const from = await publicClient.getBlockNumber({ cacheTime: 0 })
     const sent = await wallet.sendCalls({ account: buyer, chain: wallet.chain, calls, forceAtomic: true }).catch((err: unknown) => {
@@ -125,8 +128,9 @@ export async function createCodes(
   // An account with code makes USDC check the permit with ERC-1271. Smart accounts mostly can't
   // answer for a plain signature, so they approve with a transaction. An EIP-7702 upgrade is still
   // signed for by the account's own key, and the common ones accept that key's signature (Calibur,
-  // as Rainbow and Uniswap Wallet use, does); the check below catches one that doesn't.
-  const permitDomain = smartAccount || nonce === null ? null : domain
+  // as Rainbow and Uniswap Wallet use, does); the check below catches one that doesn't. A token
+  // that can't take the permit the way the vault passes it is never asked for one.
+  const permitDomain = smartAccount || nonce === null || !bytesPermit ? null : domain
   if (permitDomain && nonce !== null) {
     await ready({ kind: 'permit', after: null })
     onStep(approveText)
@@ -147,9 +151,9 @@ export async function createCodes(
       message: { owner: buyer, spender: VAULT, value: total, nonce, deadline },
     })
     if (size(sig) === 65) {
-      const { v, r, s, yParity } = parseSignature(sig)
-      const vv = Number(v ?? BigInt(yParity + 27))
-      const call = { ...base, functionName: 'createWithPermit', args: [codes, amount, deadline, vv, r, s] } as const
+      // Sent as r, s, then v as 27 or 28: USDC accepts no other v, and some wallets sign with 0 or 1.
+      const permit = serializeSignature(parseSignature(sig))
+      const call = { ...base, functionName: 'createWithPermit', args: [ECDSA_SCHEME, keyHashes, amount, deadline, permit] } as const
       // Check the permit would work before asking for a transaction. The check runs while the next
       // step waits for the person, so it adds no wait of its own; it is nearly always done by the tap.
       const works = publicClient.simulateContract(call).then(
@@ -235,7 +239,7 @@ async function batchHash(wallet: WalletClient, sent: { id: string; capabilities?
     return never
   })()
   const fromChain = (async (): Promise<Hex> => {
-    const id = batchId(buyer, merkleRoot(codes))
+    const id = batchId(buyer, ecdsaRoot(codes))
     const until = Date.now() + 10 * 60_000
     while (!over && Date.now() < until) {
       if (await readBatch(id).catch(() => null)) {
@@ -265,6 +269,43 @@ const permitAbi = [
   { type: 'function', name: 'DOMAIN_SEPARATOR', stateMutability: 'view', inputs: [], outputs: [{ type: 'bytes32' }] },
   { type: 'function', name: 'version', stateMutability: 'view', inputs: [], outputs: [{ type: 'string' }] },
 ] as const
+
+const bytesPermitAbi = [
+  {
+    type: 'function',
+    name: 'permit',
+    stateMutability: 'nonpayable',
+    inputs: [
+      { name: 'owner', type: 'address' },
+      { name: 'spender', type: 'address' },
+      { name: 'value', type: 'uint256' },
+      { name: 'deadline', type: 'uint256' },
+      { name: 'signature', type: 'bytes' },
+    ],
+    outputs: [],
+  },
+] as const
+
+/**
+ * Whether the token takes a permit's signature as bytes (ERC-7597), the form the vault passes on.
+ * Mainnet USDC does. Asked once per visit with a permit that has already expired: a token that has
+ * the function refuses it with a reason, and one that doesn't refuses with nothing at all. Only
+ * that second answer counts as a no; a later dry run still catches a permit that would not work.
+ */
+let bytesPermitAsked: Promise<boolean> | null = null
+function takesBytesPermit(): Promise<boolean> {
+  bytesPermitAsked ??= publicClient
+    .call({ to: USDC, data: encodeFunctionData({ abi: bytesPermitAbi, functionName: 'permit', args: [VAULT, VAULT, 0n, 0n, '0x'] }) })
+    .then(
+      () => true,
+      (err: unknown) => {
+        const found = (err as BaseError).walk?.((e) => 'data' in (e as object)) as { data?: unknown } | undefined
+        const data = typeof found?.data === 'string' ? found.data : (found?.data as { data?: unknown } | undefined)?.data
+        return data !== '0x'
+      },
+    )
+  return bytesPermitAsked
+}
 
 /**
  * The token's EIP-712 permit domain, or null if we can't reproduce its DOMAIN_SEPARATOR.
@@ -299,6 +340,8 @@ async function usdcPermitDomain() {
 export type Claim = {
   code: string
   key: PrivateKeyAccount
+  /** The scheme the code was bought with. The site only makes and reads ECDSA codes. */
+  verifier: Address
   id: Hex
   buyer: Address
   root: Hex
@@ -321,7 +364,7 @@ export async function findCode(input: string): Promise<Claim | null> {
   const parsed = parse(input)
   if (!parsed.ok) return null
   const key = keyForSecret(parsed.secret)
-  const mine = key.address.toLowerCase()
+  const mine = ecdsaKeyHash(key.address)
   const at = VAULT_DEPLOY_BLOCK + BigInt(parsed.offset)
   // A code can't have been bought in a block that doesn't exist yet, and providers refuse to
   // search past the chain's head, so every range below stops there.
@@ -329,19 +372,19 @@ export async function findCode(input: string): Promise<Claim | null> {
   if (at > latest) return null
 
   let events = await publicClient.getContractEvents({ address: VAULT, abi: vaultAbi, fromBlock: at, toBlock: at })
-  let hits = events.filter((e) => e.eventName === 'Issued' && e.args.code?.toLowerCase() === mine)
+  let hits = events.filter((e) => e.eventName === 'Issued' && e.args.keyHash?.toLowerCase() === mine)
   if (hits.length === 0) {
     // A chain reorganisation can move a purchase by a few blocks: look just around it.
     const from = at > VAULT_DEPLOY_BLOCK + 8n ? at - 8n : VAULT_DEPLOY_BLOCK
     const to = at + 64n < latest ? at + 64n : latest
-    const nearby = await publicClient.getContractEvents({ address: VAULT, abi: vaultAbi, eventName: 'Issued', args: { code: key.address }, fromBlock: from, toBlock: to })
+    const nearby = await publicClient.getContractEvents({ address: VAULT, abi: vaultAbi, eventName: 'Issued', args: { keyHash: mine }, fromBlock: from, toBlock: to })
     if (nearby.length === 0) return null
     const block = nearby[0].blockNumber!
     events = await publicClient.getContractEvents({ address: VAULT, abi: vaultAbi, fromBlock: block, toBlock: block })
-    hits = events.filter((e) => e.eventName === 'Issued' && e.args.code?.toLowerCase() === mine)
+    hits = events.filter((e) => e.eventName === 'Issued' && e.args.keyHash?.toLowerCase() === mine)
   }
 
-  // An address can be listed in more than one purchase. Take the one worth spending: unused first,
+  // A key can be listed in more than one purchase. Take the one worth spending: unused first,
   // then the most valuable.
   const claims: Claim[] = []
   for (const hit of hits) {
@@ -349,24 +392,29 @@ export async function findCode(input: string): Promise<Claim | null> {
     const id = hit.args.id!
     const created = events.find((e) => e.eventName === 'Created' && e.args.id === id)
     if (!created || created.eventName !== 'Created') continue
-    const codes = events
-      .flatMap((e) => (e.eventName === 'Issued' && e.args.id === id ? [{ index: Number(e.args.index!), code: e.args.code! }] : []))
+    // A code keeps the scheme it was bought with. This key signs with ECDSA, so the same key hash
+    // in a purchase under another scheme is a different code, one this page can't spend.
+    const verifier = created.args.verifier!
+    if (!isAddressEqual(verifier, ECDSA_SCHEME)) continue
+    const keyHashes = events
+      .flatMap((e) => (e.eventName === 'Issued' && e.args.id === id ? [{ index: Number(e.args.index!), keyHash: e.args.keyHash! }] : []))
       .sort((a, b) => a.index - b.index)
-      .map((c) => c.code)
+      .map((c) => c.keyHash)
     const root = created.args.root!
     // The events must reproduce the root the vault stored; otherwise no proof can be built from them.
-    if (codes.length !== Number(created.args.count!) || merkleRoot(codes) !== root) continue
+    if (keyHashes.length !== Number(created.args.count!) || merkleRoot(verifier, keyHashes) !== root) continue
     const state = await readBatch(id)
     if (!state) continue
     const index = Number(hit.args.index!)
     claims.push({
       code: format(input),
       key,
+      verifier,
       id,
       buyer: created.args.buyer!,
       root,
       index,
-      proof: merkleProof(codes, index),
+      proof: merkleProof(verifier, keyHashes, index),
       amount: state.amount,
       used: (state.used >> BigInt(index)) % 2n === 1n,
       block: hit.blockNumber!,
@@ -383,7 +431,7 @@ export type RenewalItem = { renewer: Address; label: string; duration: bigint }
  * The code key's signature over a redemption: the whole list of names, the most that may be spent,
  * and the one address allowed to submit it. Valid for 30 minutes.
  */
-async function signRedeem(claim: Claim, renewals: RenewalItem[], maxAmount: bigint, submitter: Address) {
+async function signRedeem(claim: Pick<Claim, 'buyer' | 'root' | 'index' | 'key'>, renewals: RenewalItem[], maxAmount: bigint, submitter: Address) {
   const message = {
     buyer: claim.buyer,
     root: claim.root,
@@ -418,6 +466,33 @@ async function signRedeem(claim: Claim, renewals: RenewalItem[], maxAmount: bigi
 }
 
 /**
+ * What the vault's `redeem` takes: the signed message, the code's scheme, its key as that scheme
+ * reads it (for ECDSA, the 20 bytes of the key's address), the signature and the proof.
+ */
+const redeemArgs = <M>(claim: Pick<Claim, 'verifier' | 'key' | 'proof'>, message: M, sig: Hex) => [message, claim.verifier, claim.key.address, sig, claim.proof] as const
+
+/**
+ * Whether the vault accepts this code's key for its place in a purchase, checked without spending
+ * anything. A redemption is dry-run that names a renewer the vault does not have. The vault checks
+ * the code's proof and signature before it looks at renewers, so it turns the redemption down for
+ * the renewer when the code is good, and for the signature when it is not.
+ *
+ * Returns null when the answer could not be read (the network, say), which is not a no.
+ */
+export async function acceptsCode(claim: Pick<Claim, 'buyer' | 'root' | 'index' | 'verifier' | 'key' | 'proof'>): Promise<boolean | null> {
+  const renewals: RenewalItem[] = [{ renewer: zeroAddress, label: 'check', duration: 1n }]
+  try {
+    const { message, sig } = await signRedeem(claim, renewals, 1n, zeroAddress)
+    await publicClient.simulateContract({ address: VAULT, abi: vaultAbi, functionName: 'redeem', args: redeemArgs(claim, message, sig) })
+    return null
+  } catch (err) {
+    const revert = (err as BaseError).walk?.((e) => e instanceof ContractFunctionRevertedError)
+    const name = revert instanceof ContractFunctionRevertedError ? revert.data?.errorName : undefined
+    return name === 'NotRenewer' ? true : name === 'BadCodeSignature' ? false : null
+  }
+}
+
+/**
  * Spend a code, once, on the given names. The code key signs the whole list, bound to the
  * recipient's own wallet, and that wallet sends it. The transaction is dry-run first, so a name
  * that stopped being renewable or a code that was just cancelled fails here, before any gas is paid.
@@ -435,7 +510,7 @@ export async function redeem(
 ): Promise<Hex> {
   await ensureChainFor(wallet)
   const { message, sig } = await signRedeem(claim, renewals, maxAmount, submitter)
-  const call = { account: submitter, address: VAULT, abi: vaultAbi, functionName: 'redeem', args: [message, sig, claim.proof] } as const
+  const call = { account: submitter, address: VAULT, abi: vaultAbi, functionName: 'redeem', args: redeemArgs(claim, message, sig) } as const
   onStep('Checking the renewal…')
   await publicClient.simulateContract(call)
   onStep('Confirm the renewal in your wallet…')
@@ -460,9 +535,11 @@ export async function relayerAddress(): Promise<Address | null> {
   try {
     const res = await fetch('/api/redeem', { headers: { accept: 'application/json' } })
     if (!res.ok) return null
-    const info = (await res.json()) as { enabled?: boolean; chainId?: number; vault?: string; relayer?: string }
+    const info = (await res.json()) as { enabled?: boolean; chainId?: number; vault?: string; relayer?: string; schemes?: string[] }
     if (!info.enabled || info.chainId !== VAULT_DOMAIN.chainId || !info.relayer || !isAddress(info.relayer)) return null
     if (!info.vault || info.vault.toLowerCase() !== VAULT.toLowerCase()) return null
+    // The relayer says which kinds of code it pays for. The site's codes are ECDSA codes.
+    if (!info.schemes?.some((s) => isAddress(s) && isAddressEqual(s, ECDSA_SCHEME))) return null
     return getAddress(info.relayer)
   } catch {
     return null
@@ -477,7 +554,7 @@ export async function relayerAddress(): Promise<Address | null> {
 export async function redeemRelayed(relayer: Address, claim: Claim, renewals: RenewalItem[], maxAmount: bigint, onStep: (text: string) => void): Promise<Hex> {
   const { message, sig } = await signRedeem(claim, renewals, maxAmount, relayer)
   onStep('Checking the renewal…')
-  await publicClient.simulateContract({ account: relayer, address: VAULT, abi: vaultAbi, functionName: 'redeem', args: [message, sig, claim.proof] })
+  await publicClient.simulateContract({ account: relayer, address: VAULT, abi: vaultAbi, functionName: 'redeem', args: redeemArgs(claim, message, sig) })
   onStep('Sending the renewal…')
   const res = await fetch('/api/redeem', {
     method: 'POST',
@@ -490,6 +567,8 @@ export async function redeemRelayed(relayer: Address, claim: Claim, renewals: Re
         deadline: message.deadline.toString(),
         renewals: message.renewals.map((r) => ({ ...r, duration: r.duration.toString() })),
       },
+      verifier: claim.verifier,
+      key: claim.key.address,
       signature: sig,
       proof: claim.proof,
     }),
@@ -679,8 +758,8 @@ export type Redemption = {
   /** The purchase and the code's position in it. */
   id: Hex
   index: number
-  /** The address of the code's key. */
-  code: Address
+  /** The hash of the code's key, which is how the vault names the code. */
+  keyHash: Hex
   renewals: { label: string; duration: bigint }[]
   spent: bigint
   refunded: bigint
@@ -696,7 +775,7 @@ export async function redemptionsOf(ids: Hex[], fromBlock: bigint): Promise<Rede
   const CHUNK = 100 // keep the topic filter a reasonable size for public RPCs
   const chunks: Hex[][] = []
   for (let i = 0; i < ids.length; i += CHUNK) chunks.push(ids.slice(i, i + CHUNK))
-  type Row = { id: string; batch: Hex; index: string; code: Address; labels: string[]; durations: string[]; spent: string; refunded: string; tx: Hex; block: string; logIndex: string; timestamp: string }
+  type Row = { id: string; batch: Hex; index: string; keyHash: Hex; labels: string[]; durations: string[]; spent: string; refunded: string; tx: Hex; block: string; logIndex: string; timestamp: string }
   const found = (
     await Promise.all(
       chunks.map((chunk) =>
@@ -708,14 +787,14 @@ export async function redemptionsOf(ids: Hex[], fromBlock: bigint): Promise<Rede
                 url,
                 'Redemption',
                 'redemptions',
-                'batch index code labels durations spent refunded tx block logIndex timestamp',
+                'batch index keyHash labels durations spent refunded tx block logIndex timestamp',
                 { batch_in: chunk.map((id) => id.toLowerCase()), block_gte: fromBlock.toString() },
                 at,
               )
             ).map((r) => ({
               id: r.batch,
               index: Number(r.index),
-              code: getAddress(r.code),
+              keyHash: r.keyHash,
               renewals: r.labels.map((label, i) => ({ label, duration: BigInt(r.durations[i]) })),
               spent: BigInt(r.spent),
               refunded: BigInt(r.refunded),
@@ -728,7 +807,7 @@ export async function redemptionsOf(ids: Hex[], fromBlock: bigint): Promise<Rede
             (await publicClient.getContractEvents({ address: VAULT, abi: vaultAbi, eventName: 'Redeemed', args: { id: chunk }, fromBlock: from, toBlock: to })).map((l) => ({
               id: l.args.id!,
               index: Number(l.args.index!),
-              code: l.args.code!,
+              keyHash: l.args.keyHash!,
               renewals: l.args.renewals!.map((r) => ({ label: r.label, duration: r.duration })),
               spent: l.args.spent!,
               refunded: l.args.refunded!,

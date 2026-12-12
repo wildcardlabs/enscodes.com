@@ -169,6 +169,8 @@ test('held change, renewer and settings events are logged and counted', () => {
       { ...at(T0 + 180), kind: 'refund', buyer: alice, amount: usd(3), claimed: true },
       { ...at(T0 + 240), kind: 'renewer', change: 'proposed', renewer, activatesAt: T0 + 240 + 2 * DAY },
       { ...at(T0 + 300), kind: 'admin', change: 'limit', amount: usd(100), to: null },
+      { ...at(T0 + 360), kind: 'verifier', change: 'proposed', verifier: renewer, activatesAt: T0 + 360 + 2 * DAY },
+      { ...at(T0 + 420), kind: 'verifier', change: 'frozen', verifier: renewer, activatesAt: null },
     ],
     { now: T0 + DAY, fee: 50_000, relayer },
   )
@@ -176,8 +178,12 @@ test('held change, renewer and settings events are logged and counted', () => {
   assert.equal(s.days[0].change, usd(3))
   assert.deepEqual(
     s.activity.map((a) => a.kind),
-    ['admin', 'renewer', 'refund', 'redeemed', 'refund', 'bought', 'renewer', 'admin'],
+    ['verifier', 'verifier', 'admin', 'renewer', 'refund', 'redeemed', 'refund', 'bought', 'renewer', 'admin'],
   )
-  const proposal = s.activity[1]
+  const frozen = s.activity[0]
+  assert.ok(frozen.kind === 'verifier' && frozen.change === 'frozen' && frozen.who === renewer && frozen.activatesAt === null)
+  const schemeProposal = s.activity[1]
+  assert.ok(schemeProposal.kind === 'verifier' && schemeProposal.change === 'proposed' && schemeProposal.activatesAt === T0 + 360 + 2 * DAY)
+  const proposal = s.activity[3]
   assert.ok(proposal.kind === 'renewer' && proposal.change === 'proposed' && proposal.activatesAt === T0 + 240 + 2 * DAY)
 })

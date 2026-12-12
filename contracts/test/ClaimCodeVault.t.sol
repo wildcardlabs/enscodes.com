@@ -16,6 +16,8 @@ abstract contract VaultBase is Test {
     uint256 constant FEE = 0.05e6;
     /// Code keys are CODE_PK, CODE_PK + 1, ...
     uint256 constant CODE_PK = 0xC0DE;
+    /// The vault's own ECDSA check.
+    address constant ECDSA_SCHEME = address(0);
 
     MockUSDC usdc;
     MockRenewer renewer; // 1 unit per second, ~$31.54/year
@@ -28,6 +30,10 @@ abstract contract VaultBase is Test {
     address recipient = makeAddr("recipient");
     address fees = makeAddr("fees");
 
+    /// The codes of each purchase made through `buyFrom`, so a redemption can name its key.
+    mapping(bytes32 root => address[]) internal codesOf;
+    address internal fallbackCode;
+
     function setUp() public virtual {
         usdc = new MockUSDC();
         renewer = new MockRenewer(IERC20(address(usdc)), 1);
@@ -39,6 +45,34 @@ abstract contract VaultBase is Test {
         usdc.mint(buyer, 100_000e6);
         vm.prank(buyer);
         usdc.approve(address(vault), type(uint256).max);
+        fallbackCode = vm.addr(CODE_PK);
+    }
+
+    /// What a purchase commits to for an ECDSA code: the hash of its address's 20 bytes.
+    function keyOf(address code) internal pure returns (bytes32) {
+        return keccak256(abi.encodePacked(code));
+    }
+
+    function keys(address[] memory codes) internal pure returns (bytes32[] memory out) {
+        out = new bytes32[](codes.length);
+        for (uint256 i; i < codes.length; ++i) {
+            out[i] = keyOf(codes[i]);
+        }
+    }
+
+    function rootFor(address[] memory codes) internal pure returns (bytes32) {
+        return Merkle.root(ECDSA_SCHEME, keys(codes));
+    }
+
+    function proofFor(address[] memory codes, uint256 index) internal pure returns (bytes32[] memory) {
+        return Merkle.proof(ECDSA_SCHEME, keys(codes), index);
+    }
+
+    /// Redeems as the code at `r.index` of the purchase `r.root`, whoever signed `sig`.
+    function redeem(ClaimCodeVault.Redeem memory r, bytes memory sig, bytes32[] memory proof) internal {
+        address[] storage codes = codesOf[r.root];
+        address code = r.index < codes.length ? codes[r.index] : fallbackCode;
+        vault.redeem(r, ECDSA_SCHEME, abi.encodePacked(code), sig, proof);
     }
 
     /// `n` code addresses from keys `firstPk`, `firstPk + 1`, ...
@@ -59,9 +93,10 @@ abstract contract VaultBase is Test {
         returns (address[] memory codes, bytes32 root, bytes32 id)
     {
         codes = codesFrom(firstPk, n);
-        root = Merkle.root(codes);
+        root = rootFor(codes);
+        codesOf[root] = codes;
         vm.prank(buyer);
-        id = vault.create(codes, amount);
+        id = vault.create(ECDSA_SCHEME, keys(codes), amount);
     }
 
     function one(string memory label, uint64 duration) internal view returns (ClaimCodeVault.Renewal[] memory list) {
@@ -110,10 +145,21 @@ abstract contract VaultBase is Test {
         return vault.cancel(items);
     }
 
-    function signPermit(uint256 value, uint256 deadline) internal view returns (uint8 v, bytes32 r, bytes32 s) {
+    function signPermit(uint256 value, uint256 deadline) internal view returns (bytes memory) {
+        return signPermitAs(buyerPk, buyer, value, deadline);
+    }
+
+    /// A permit for `holder`'s USDC signed by `pk`, as the bytes USDC's ERC-7597 permit takes.
+    function signPermitAs(uint256 pk, address holder, uint256 value, uint256 deadline)
+        internal
+        view
+        returns (bytes memory)
+    {
         bytes32 structHash =
-            keccak256(abi.encode(PERMIT_TYPEHASH, buyer, address(vault), value, usdc.nonces(buyer), deadline));
-        return vm.sign(buyerPk, keccak256(abi.encodePacked("\x19\x01", usdc.DOMAIN_SEPARATOR(), structHash)));
+            keccak256(abi.encode(PERMIT_TYPEHASH, holder, address(vault), value, usdc.nonces(holder), deadline));
+        (uint8 v, bytes32 r, bytes32 s) =
+            vm.sign(pk, keccak256(abi.encodePacked("\x19\x01", usdc.DOMAIN_SEPARATOR(), structHash)));
+        return abi.encodePacked(r, s, v);
     }
 
     function addRenewer(address r) internal {
@@ -127,23 +173,23 @@ abstract contract VaultBase is Test {
 contract CreateTest is VaultBase {
     function test_create_one() public {
         address[] memory codes = codesFrom(CODE_PK, 1);
-        bytes32 root = Merkle.root(codes);
+        bytes32 root = rootFor(codes);
         bytes32 id = vault.batchId(buyer, root);
         uint256 before = usdc.balanceOf(buyer);
 
         vm.expectEmit(address(vault));
-        emit ClaimCodeVault.Created(id, buyer, 50e6, 1, root);
+        emit ClaimCodeVault.Created(id, buyer, ECDSA_SCHEME, 50e6, 1, root);
         vm.expectEmit(address(vault));
-        emit ClaimCodeVault.Issued(codes[0], id, 0);
+        emit ClaimCodeVault.Issued(keyOf(codes[0]), id, 0);
         vm.prank(buyer);
-        assertEq(vault.create(codes, 50e6), id);
+        assertEq(vault.create(ECDSA_SCHEME, keys(codes), 50e6), id);
 
         (uint48 amount, uint8 count, uint200 u) = vault.batches(id);
         assertEq(amount, 50e6);
         assertEq(count, 1);
         assertEq(u, 0);
         // A single code's root is its own leaf.
-        assertEq(root, vault.leafOf(0, codes[0]));
+        assertEq(root, vault.leafOf(0, ECDSA_SCHEME, keyOf(codes[0])));
         assertEq(before - usdc.balanceOf(buyer), 50e6 + FEE);
         assertEq(usdc.balanceOf(address(vault)), 50e6 + FEE);
         assertEq(vault.feesAccrued(), FEE);
@@ -156,7 +202,7 @@ contract CreateTest is VaultBase {
         assertEq(amount, 25e6);
         assertEq(count, 10);
         assertEq(u, 0);
-        assertEq(vault.rootOf(codes), root);
+        assertEq(vault.rootOf(ECDSA_SCHEME, keys(codes)), root);
         assertEq(before - usdc.balanceOf(buyer), (25e6 + FEE) * 10);
         assertEq(vault.feesAccrued(), FEE * 10);
         assertFalse(vault.isUsed(id, 9));
@@ -167,10 +213,20 @@ contract CreateTest is VaultBase {
     function test_root_matchesForEverySize() public view {
         for (uint256 n = 1; n <= 33; ++n) {
             address[] memory codes = codesFrom(CODE_PK, n);
-            assertEq(vault.rootOf(codes), Merkle.root(codes));
+            assertEq(vault.rootOf(ECDSA_SCHEME, keys(codes)), rootFor(codes));
         }
         address[] memory full = codesFrom(CODE_PK, 200);
-        assertEq(vault.rootOf(full), Merkle.root(full));
+        assertEq(vault.rootOf(ECDSA_SCHEME, keys(full)), rootFor(full));
+    }
+
+    /// `rootOf` takes what a purchase takes: 1 to `MAX_BATCH` key hashes.
+    function test_root_sizeLimits() public {
+        vm.expectRevert(ClaimCodeVault.BadBatch.selector);
+        vault.rootOf(ECDSA_SCHEME, new bytes32[](0));
+        address[] memory tooMany = codesFrom(CODE_PK, 201);
+        bytes32[] memory keyHashes = keys(tooMany);
+        vm.expectRevert(ClaimCodeVault.BadBatch.selector);
+        vault.rootOf(ECDSA_SCHEME, keyHashes);
     }
 
     function test_create_minimumAmount() public {
@@ -183,9 +239,9 @@ contract CreateTest is VaultBase {
         address[] memory codes = codesFrom(CODE_PK, 1);
         vm.startPrank(buyer);
         vm.expectRevert(ClaimCodeVault.BadAmount.selector);
-        vault.create(codes, 1e6 - 1);
+        vault.create(ECDSA_SCHEME, keys(codes), 1e6 - 1);
         vm.expectRevert(ClaimCodeVault.BadAmount.selector);
-        vault.create(codes, 500e6 + 1);
+        vault.create(ECDSA_SCHEME, keys(codes), 500e6 + 1);
         vm.stopPrank();
     }
 
@@ -198,7 +254,7 @@ contract CreateTest is VaultBase {
         address[] memory codes = codesFrom(CODE_PK, 1);
         vm.prank(buyer);
         vm.expectRevert(ClaimCodeVault.BadAmount.selector);
-        vault.create(codes, top + 1);
+        vault.create(ECDSA_SCHEME, keys(codes), top + 1);
     }
 
     /// A cap below the smallest code would block every purchase; one above 48 bits can't be used.
@@ -229,7 +285,7 @@ contract CreateTest is VaultBase {
         address[] memory codes = codesFrom(CODE_PK, 1);
         vm.prank(buyer);
         vm.expectRevert();
-        vault.create(codes, 50e6);
+        vault.create(ECDSA_SCHEME, keys(codes), 50e6);
     }
 
     function test_create_withPermit() public {
@@ -237,9 +293,9 @@ contract CreateTest is VaultBase {
         usdc.approve(address(vault), 0);
         uint256 deadline = block.timestamp + 1 hours;
         address[] memory codes = codesFrom(CODE_PK, 3);
-        (uint8 v, bytes32 r, bytes32 s) = signPermit((50e6 + FEE) * 3, deadline);
+        bytes memory sig = signPermit((50e6 + FEE) * 3, deadline);
         vm.prank(buyer);
-        bytes32 id = vault.createWithPermit(codes, 50e6, deadline, v, r, s);
+        bytes32 id = vault.createWithPermit(ECDSA_SCHEME, keys(codes), 50e6, deadline, sig);
         (, uint8 count,) = vault.batches(id);
         assertEq(count, 3);
         assertEq(usdc.balanceOf(address(vault)), (50e6 + FEE) * 3);
@@ -250,13 +306,13 @@ contract CreateTest is VaultBase {
         vm.prank(buyer);
         usdc.approve(address(vault), 0);
         uint256 deadline = block.timestamp + 1 hours;
-        (uint8 v, bytes32 r, bytes32 s) = signPermit(50e6 + FEE, deadline);
+        bytes memory sig = signPermit(50e6 + FEE, deadline);
         vm.prank(makeAddr("griefer"));
-        usdc.permit(buyer, address(vault), 50e6 + FEE, deadline, v, r, s);
+        usdc.permit(buyer, address(vault), 50e6 + FEE, deadline, sig);
 
         address[] memory codes = codesFrom(CODE_PK, 1);
         vm.prank(buyer);
-        vault.createWithPermit(codes, 50e6, deadline, v, r, s);
+        vault.createWithPermit(ECDSA_SCHEME, keys(codes), 50e6, deadline, sig);
         assertEq(usdc.balanceOf(address(vault)), 50e6 + FEE);
     }
 
@@ -264,7 +320,7 @@ contract CreateTest is VaultBase {
         (address[] memory codes,,) = buy(2, 50e6);
         vm.prank(buyer);
         vm.expectRevert(ClaimCodeVault.BatchExists.selector);
-        vault.create(codes, 10e6);
+        vault.create(ECDSA_SCHEME, keys(codes), 10e6);
     }
 
     /// A purchase is keyed by its buyer: someone who registers the same codes first does not block
@@ -275,11 +331,11 @@ contract CreateTest is VaultBase {
         usdc.mint(squatter, 10e6);
         vm.startPrank(squatter);
         usdc.approve(address(vault), type(uint256).max);
-        bytes32 theirs = vault.create(codes, 1e6);
+        bytes32 theirs = vault.create(ECDSA_SCHEME, keys(codes), 1e6);
         vm.stopPrank();
 
         vm.prank(buyer);
-        bytes32 mine = vault.create(codes, 50e6);
+        bytes32 mine = vault.create(ECDSA_SCHEME, keys(codes), 50e6);
         assertTrue(mine != theirs);
         (uint48 amount,,) = vault.batches(mine);
         assertEq(amount, 50e6);
@@ -292,24 +348,24 @@ contract CreateTest is VaultBase {
         cancelOne(root, type(uint256).max);
         vm.prank(buyer);
         vm.expectRevert(ClaimCodeVault.BatchExists.selector);
-        vault.create(codes, 50e6);
+        vault.create(ECDSA_SCHEME, keys(codes), 50e6);
     }
 
     function test_create_zeroCodeReverts() public {
-        address[] memory codes = codesFrom(CODE_PK, 3);
-        codes[1] = address(0);
+        bytes32[] memory keyHashes = keys(codesFrom(CODE_PK, 3));
+        keyHashes[1] = bytes32(0);
         vm.prank(buyer);
         vm.expectRevert(ClaimCodeVault.BadCode.selector);
-        vault.create(codes, 50e6);
+        vault.create(ECDSA_SCHEME, keyHashes, 50e6);
     }
 
     function test_create_badSizes() public {
         vm.startPrank(buyer);
         vm.expectRevert(ClaimCodeVault.BadBatch.selector);
-        vault.create(new address[](0), 50e6);
+        vault.create(ECDSA_SCHEME, new bytes32[](0), 50e6);
         address[] memory tooMany = codesFrom(CODE_PK, 201);
         vm.expectRevert(ClaimCodeVault.BadBatch.selector);
-        vault.create(tooMany, 50e6);
+        vault.create(ECDSA_SCHEME, keys(tooMany), 50e6);
         vm.stopPrank();
     }
 
@@ -321,18 +377,18 @@ contract CreateTest is VaultBase {
         address[] memory more = codesFrom(CODE_PK + 50, 1);
         vm.prank(buyer);
         vm.expectRevert(ClaimCodeVault.IsPaused.selector);
-        vault.create(more, 50e6);
+        vault.create(ECDSA_SCHEME, keys(more), 50e6);
 
         // Redeem and cancel still work.
         ClaimCodeVault.Redeem memory r = redeemMsg(root, 0, one("namepass", 100 days));
-        vault.redeem(r, signRedeem(CODE_PK, r), Merkle.proof(codesFrom(CODE_PK, 2), 0));
+        redeem(r, signRedeem(CODE_PK, r), proofFor(codesFrom(CODE_PK, 2), 0));
         vm.prank(buyer);
         assertEq(cancelOne(root, 2), 1);
 
         vm.prank(owner);
         vault.unpause();
         vm.prank(buyer);
-        vault.create(more, 50e6);
+        vault.create(ECDSA_SCHEME, keys(more), 50e6);
     }
 
     function test_constructor_zeroFeeRecipientReverts() public {
@@ -346,7 +402,7 @@ contract CreateTest is VaultBase {
         address[] memory codes = codesFrom(CODE_PK, 200);
         vm.prank(buyer);
         uint256 g = gasleft();
-        vault.create(codes, 1e6);
+        vault.create(ECDSA_SCHEME, keys(codes), 1e6);
         emit log_named_uint("gas for 200 codes", g - gasleft());
     }
 }
@@ -362,7 +418,7 @@ contract RedeemTest is VaultBase {
     }
 
     function proofOf(uint256 index) internal view returns (bytes32[] memory) {
-        return Merkle.proof(codes, index);
+        return proofFor(codes, index);
     }
 
     function test_redeem_singleCodePurchase() public {
@@ -371,9 +427,9 @@ contract RedeemTest is VaultBase {
         uint256 before = usdc.balanceOf(buyer);
 
         vm.expectEmit(address(vault));
-        emit ClaimCodeVault.Redeemed(soloId, solo[0], 0, r.renewals, 365 days, 50e6 - 365 days);
+        emit ClaimCodeVault.Redeemed(soloId, keyOf(solo[0]), 0, r.renewals, 365 days, 50e6 - 365 days);
         vm.prank(recipient);
-        vault.redeem(r, signRedeem(CODE_PK + 100, r), new bytes32[](0));
+        redeem(r, signRedeem(CODE_PK + 100, r), new bytes32[](0));
 
         assertEq(renewer.renewed("namepass"), 365 days);
         assertEq(renewer.lastReferrer(), REFERRER);
@@ -387,7 +443,7 @@ contract RedeemTest is VaultBase {
     function test_redeem_everyCodeOfAPurchase() public {
         for (uint256 i; i < codes.length; ++i) {
             ClaimCodeVault.Redeem memory r = redeemMsg(root, i, one("namepass", 10 days));
-            vault.redeem(r, signRedeem(CODE_PK + i, r), proofOf(i));
+            redeem(r, signRedeem(CODE_PK + i, r), proofOf(i));
             assertEq(used(id), (1 << (i + 1)) - 1);
         }
         // All spent: only the fees are left.
@@ -401,7 +457,7 @@ contract RedeemTest is VaultBase {
         list[2] = ClaimCodeVault.Renewal(address(renewer), "three", 25 days);
         ClaimCodeVault.Redeem memory r = redeemMsg(root, 3, list);
         uint256 before = usdc.balanceOf(buyer);
-        vault.redeem(r, signRedeem(CODE_PK + 3, r), proofOf(3));
+        redeem(r, signRedeem(CODE_PK + 3, r), proofOf(3));
         assertEq(renewer.renewed("one"), 100 days);
         assertEq(renewer.renewed("two"), 50 days);
         assertEq(renewer.renewed("three"), 25 days);
@@ -414,7 +470,7 @@ contract RedeemTest is VaultBase {
         list[1] = ClaimCodeVault.Renewal(address(renewer2), "two", 50 days);
         list[2] = ClaimCodeVault.Renewal(address(renewer2), "three", 25 days);
         ClaimCodeVault.Redeem memory r = redeemMsg(root, 0, list);
-        vault.redeem(r, signRedeem(CODE_PK, r), proofOf(0));
+        redeem(r, signRedeem(CODE_PK, r), proofOf(0));
         assertEq(usdc.balanceOf(address(renewer)), 100 days);
         assertEq(usdc.balanceOf(address(renewer2)), 75 days);
         assertEq(usdc.allowance(address(vault), address(renewer)), 0);
@@ -424,16 +480,16 @@ contract RedeemTest is VaultBase {
     function test_redeem_replayReverts() public {
         ClaimCodeVault.Redeem memory r = redeemMsg(root, 2, one("namepass", 100 days));
         bytes memory sig = signRedeem(CODE_PK + 2, r);
-        vault.redeem(r, sig, proofOf(2));
+        redeem(r, sig, proofOf(2));
         vm.expectRevert(ClaimCodeVault.CodeUsed.selector);
-        vault.redeem(r, sig, proofOf(2));
+        redeem(r, sig, proofOf(2));
     }
 
     function test_redeem_wrongKeyReverts() public {
         ClaimCodeVault.Redeem memory r = redeemMsg(root, 2, one("namepass", 100 days));
         bytes memory sig = signRedeem(0xBAD, r);
         vm.expectRevert(ClaimCodeVault.BadCodeSignature.selector);
-        vault.redeem(r, sig, proofOf(2));
+        redeem(r, sig, proofOf(2));
     }
 
     /// A real code of the purchase can't claim another position.
@@ -441,18 +497,18 @@ contract RedeemTest is VaultBase {
         ClaimCodeVault.Redeem memory r = redeemMsg(root, 3, one("namepass", 100 days));
         bytes memory sig = signRedeem(CODE_PK + 2, r); // code 2 signing as position 3
         vm.expectRevert(ClaimCodeVault.BadCodeSignature.selector);
-        vault.redeem(r, sig, proofOf(3));
+        redeem(r, sig, proofOf(3));
         vm.expectRevert(ClaimCodeVault.BadCodeSignature.selector);
-        vault.redeem(r, sig, proofOf(2));
+        redeem(r, sig, proofOf(2));
     }
 
     function test_redeem_wrongProofReverts() public {
         ClaimCodeVault.Redeem memory r = redeemMsg(root, 2, one("namepass", 100 days));
         bytes memory sig = signRedeem(CODE_PK + 2, r);
         vm.expectRevert(ClaimCodeVault.BadCodeSignature.selector);
-        vault.redeem(r, sig, proofOf(5));
+        redeem(r, sig, proofOf(5));
         vm.expectRevert(ClaimCodeVault.BadCodeSignature.selector);
-        vault.redeem(r, sig, new bytes32[](0));
+        redeem(r, sig, new bytes32[](0));
     }
 
     function test_redeem_tamperedReverts() public {
@@ -460,7 +516,7 @@ contract RedeemTest is VaultBase {
         bytes memory sig = signRedeem(CODE_PK + 2, r);
         r.renewals[0].label = "attacker";
         vm.expectRevert(ClaimCodeVault.BadCodeSignature.selector);
-        vault.redeem(r, sig, proofOf(2));
+        redeem(r, sig, proofOf(2));
     }
 
     function test_redeem_deadline() public {
@@ -468,24 +524,24 @@ contract RedeemTest is VaultBase {
         bytes memory sig = signRedeem(CODE_PK + 2, r);
         vm.warp(r.deadline + 1);
         vm.expectRevert(ClaimCodeVault.SignatureExpired.selector);
-        vault.redeem(r, sig, proofOf(2));
+        redeem(r, sig, proofOf(2));
     }
 
     function test_redeem_unknownPurchase() public {
         ClaimCodeVault.Redeem memory r = redeemMsg(bytes32(uint256(1)), 0, one("namepass", 100 days));
         bytes memory sig = signRedeem(CODE_PK, r);
         vm.expectRevert(ClaimCodeVault.UnknownCode.selector);
-        vault.redeem(r, sig, new bytes32[](0));
+        redeem(r, sig, new bytes32[](0));
     }
 
     function test_redeem_indexPastCountReverts() public {
         ClaimCodeVault.Redeem memory r = redeemMsg(root, 7, one("namepass", 100 days));
         bytes memory sig = signRedeem(CODE_PK, r);
         vm.expectRevert(ClaimCodeVault.UnknownCode.selector);
-        vault.redeem(r, sig, proofOf(0));
+        redeem(r, sig, proofOf(0));
         r.index = type(uint256).max;
         vm.expectRevert(ClaimCodeVault.UnknownCode.selector);
-        vault.redeem(r, sig, proofOf(0));
+        redeem(r, sig, proofOf(0));
     }
 
     /// The refund address is part of the purchase's key: naming another buyer finds nothing.
@@ -494,7 +550,7 @@ contract RedeemTest is VaultBase {
         r.buyer = makeAddr("thief");
         bytes memory sig = signRedeem(CODE_PK + 2, r);
         vm.expectRevert(ClaimCodeVault.UnknownCode.selector);
-        vault.redeem(r, sig, proofOf(2));
+        redeem(r, sig, proofOf(2));
     }
 
     /// The same key in two purchases: a signature for one can't spend the other.
@@ -503,7 +559,7 @@ contract RedeemTest is VaultBase {
         usdc.mint(other, 1000e6);
         vm.startPrank(other);
         usdc.approve(address(vault), type(uint256).max);
-        vault.create(codes, 50e6); // same codes, same root, different buyer
+        vault.create(ECDSA_SCHEME, keys(codes), 50e6); // same codes, same root, different buyer
         vm.stopPrank();
 
         ClaimCodeVault.Redeem memory r = redeemMsg(root, 2, one("namepass", 100 days));
@@ -511,7 +567,7 @@ contract RedeemTest is VaultBase {
         ClaimCodeVault.Redeem memory forged = redeemMsg(root, 2, one("namepass", 100 days));
         forged.buyer = other;
         vm.expectRevert(ClaimCodeVault.BadCodeSignature.selector);
-        vault.redeem(forged, sig, proofOf(2));
+        redeem(forged, sig, proofOf(2));
     }
 
     function test_redeem_notRenewer() public {
@@ -520,14 +576,14 @@ contract RedeemTest is VaultBase {
         ClaimCodeVault.Redeem memory r = redeemMsg(root, 0, list);
         bytes memory sig = signRedeem(CODE_PK, r);
         vm.expectRevert(ClaimCodeVault.NotRenewer.selector);
-        vault.redeem(r, sig, proofOf(0));
+        redeem(r, sig, proofOf(0));
     }
 
     function test_redeem_nameCount() public {
         ClaimCodeVault.Redeem memory r = redeemMsg(root, 0, new ClaimCodeVault.Renewal[](0));
         bytes memory sig = signRedeem(CODE_PK, r);
         vm.expectRevert(ClaimCodeVault.BadRenewals.selector);
-        vault.redeem(r, sig, proofOf(0));
+        redeem(r, sig, proofOf(0));
 
         ClaimCodeVault.Renewal[] memory list = new ClaimCodeVault.Renewal[](11);
         for (uint256 i; i < 11; ++i) {
@@ -536,7 +592,7 @@ contract RedeemTest is VaultBase {
         r = redeemMsg(root, 0, list);
         sig = signRedeem(CODE_PK, r);
         vm.expectRevert(ClaimCodeVault.BadRenewals.selector);
-        vault.redeem(r, sig, proofOf(0));
+        redeem(r, sig, proofOf(0));
     }
 
     function test_redeem_maxNames() public {
@@ -545,7 +601,7 @@ contract RedeemTest is VaultBase {
             list[i] = ClaimCodeVault.Renewal(address(renewer), "n", 1 days);
         }
         ClaimCodeVault.Redeem memory r = redeemMsg(root, 0, list);
-        vault.redeem(r, signRedeem(CODE_PK, r), proofOf(0));
+        redeem(r, signRedeem(CODE_PK, r), proofOf(0));
         assertEq(renewer.renewals(), 10);
     }
 
@@ -554,7 +610,7 @@ contract RedeemTest is VaultBase {
         r.maxAmount = 50e6 + 1;
         bytes memory sig = signRedeem(CODE_PK, r);
         vm.expectRevert(ClaimCodeVault.InsufficientBalance.selector);
-        vault.redeem(r, sig, proofOf(0));
+        redeem(r, sig, proofOf(0));
     }
 
     function test_redeem_priceRoseReverts() public {
@@ -562,7 +618,7 @@ contract RedeemTest is VaultBase {
         bytes memory sig = signRedeem(CODE_PK, r);
         renewer.setRate(2);
         vm.expectRevert();
-        vault.redeem(r, sig, proofOf(0));
+        redeem(r, sig, proofOf(0));
         assertEq(used(id), 0);
     }
 
@@ -575,7 +631,7 @@ contract RedeemTest is VaultBase {
         ClaimCodeVault.Redeem memory r = redeemMsg(root, 0, list);
         bytes memory sig = signRedeem(CODE_PK, r);
         vm.expectRevert("not renewable");
-        vault.redeem(r, sig, proofOf(0));
+        redeem(r, sig, proofOf(0));
         assertEq(used(id), 0);
         assertEq(renewer.renewed("good"), 0);
     }
@@ -588,10 +644,10 @@ contract RedeemTest is VaultBase {
 
         vm.prank(makeAddr("bot"));
         vm.expectRevert(ClaimCodeVault.WrongRelayer.selector);
-        vault.redeem(r, sig, proofOf(0));
+        redeem(r, sig, proofOf(0));
 
         vm.prank(relayer);
-        vault.redeem(r, sig, proofOf(0));
+        redeem(r, sig, proofOf(0));
         assertEq(usdc.balanceOf(relayer), 0); // nothing on a code can be paid to the sender
     }
 
@@ -605,7 +661,7 @@ contract RedeemTest is VaultBase {
         list[0] = ClaimCodeVault.Renewal(address(cheap), "namepass", 100 days);
         ClaimCodeVault.Redeem memory r = redeemMsg(root, 0, list);
         uint256 before = usdc.balanceOf(buyer);
-        vault.redeem(r, signRedeem(CODE_PK, r), proofOf(0));
+        redeem(r, signRedeem(CODE_PK, r), proofOf(0));
         assertEq(usdc.balanceOf(address(cheap)), 50 days);
         assertEq(usdc.balanceOf(buyer) - before, 50e6 - 50 days);
         assertEq(usdc.allowance(address(vault), address(cheap)), 0);
@@ -619,7 +675,7 @@ contract RedeemTest is VaultBase {
         uint256 refund = 50e6 - 100 days;
         vm.expectEmit(address(vault));
         emit ClaimCodeVault.RefundOwed(buyer, refund);
-        vault.redeem(r, signRedeem(CODE_PK, r), proofOf(0));
+        redeem(r, signRedeem(CODE_PK, r), proofOf(0));
         assertEq(usdc.balanceOf(address(renewer)), 100 days);
         assertEq(vault.refundsOwed(buyer), refund);
         assertEq(usdc.balanceOf(address(vault)), 6 * 50e6 + 7 * FEE + refund);
@@ -651,7 +707,7 @@ contract RedeemTest is VaultBase {
     /// A renewer that pulls less than its allowance is left with none after the call.
     function test_redeem_allowanceAlwaysCleared() public {
         ClaimCodeVault.Redeem memory r = redeemMsg(root, 0, one("namepass", 100 days));
-        vault.redeem(r, signRedeem(CODE_PK, r), proofOf(0));
+        redeem(r, signRedeem(CODE_PK, r), proofOf(0));
         assertEq(usdc.allowance(address(vault), address(renewer)), 0);
     }
 
@@ -673,7 +729,7 @@ contract RedeemTest is VaultBase {
         ClaimCodeVault.Redeem memory r = redeemMsg(root, 0, list);
         bytes memory sig = signRedeem(CODE_PK, r);
         vm.expectRevert(ReentrancyGuardTransient.ReentrancyGuardReentrantCall.selector);
-        vault.redeem(r, sig, proofOf(0));
+        redeem(r, sig, proofOf(0));
     }
 
     /// Any code of a purchase of any size redeems with its proof, and nothing else changes.
@@ -685,7 +741,7 @@ contract RedeemTest is VaultBase {
 
         ClaimCodeVault.Redeem memory r = redeemMsg(fuzzRoot, index, one("fuzz", duration));
         uint256 before = usdc.balanceOf(buyer);
-        vault.redeem(r, signRedeem(CODE_PK + 1000 + index, r), Merkle.proof(list, index));
+        redeem(r, signRedeem(CODE_PK + 1000 + index, r), proofFor(list, index));
         assertEq(used(fuzzId), 1 << index);
         assertEq(usdc.balanceOf(buyer) - before, 50e6 - duration);
     }
@@ -731,7 +787,7 @@ contract CancelTest is VaultBase {
 
     function test_cancel_skipsUsed() public {
         ClaimCodeVault.Redeem memory r = redeemMsg(root, 1, one("namepass", 100 days));
-        vault.redeem(r, signRedeem(CODE_PK + 1, r), Merkle.proof(codes, 1));
+        redeem(r, signRedeem(CODE_PK + 1, r), proofFor(codes, 1));
         uint256 before = usdc.balanceOf(buyer);
         vm.prank(buyer);
         assertEq(cancelOne(root, type(uint256).max), 4);
@@ -765,10 +821,10 @@ contract CancelTest is VaultBase {
         ClaimCodeVault.Redeem memory r = redeemMsg(root, 2, one("namepass", 100 days));
         bytes memory sig = signRedeem(CODE_PK + 2, r);
         vm.expectRevert(ClaimCodeVault.CodeUsed.selector);
-        vault.redeem(r, sig, Merkle.proof(codes, 2));
+        redeem(r, sig, proofFor(codes, 2));
         // The others still work.
         r = redeemMsg(root, 4, one("namepass", 100 days));
-        vault.redeem(r, signRedeem(CODE_PK + 4, r), Merkle.proof(codes, 4));
+        redeem(r, signRedeem(CODE_PK + 4, r), proofFor(codes, 4));
     }
 
     function test_cancel_acrossPurchases() public {
@@ -843,6 +899,49 @@ contract AdminTest is VaultBase {
         vault.activateRenewer(r);
     }
 
+    /// A renewer is a contract, at the proposal and again at activation.
+    function test_renewerNeedsCode() public {
+        vm.startPrank(owner);
+        vm.expectRevert(ClaimCodeVault.NoRenewerCode.selector);
+        vault.proposeRenewer(makeAddr("eoa"));
+        vm.expectRevert(ClaimCodeVault.NoRenewerCode.selector);
+        vault.proposeRenewer(address(0));
+        address r = address(new MockRenewer(IERC20(address(usdc)), 1));
+        vault.proposeRenewer(r);
+        vm.stopPrank();
+        vm.warp(block.timestamp + vault.RENEWER_DELAY());
+        vm.etch(r, "");
+        vm.expectRevert(ClaimCodeVault.NoRenewerCode.selector);
+        vault.activateRenewer(r);
+        assertFalse(vault.isRenewer(r));
+    }
+
+    /// An account that delegates to other code (EIP-7702) is not a contract: its key can point it
+    /// somewhere else at any time.
+    function test_renewerCannotBeDelegatingAccount() public {
+        address account = makeAddr("delegating");
+        vm.etch(account, abi.encodePacked(hex"ef0100", address(renewer)));
+        vm.prank(owner);
+        vm.expectRevert(ClaimCodeVault.NoRenewerCode.selector);
+        vault.proposeRenewer(account);
+
+        // A contract that becomes such an account before activation is refused there too.
+        address r = address(new MockRenewer(IERC20(address(usdc)), 1));
+        vm.prank(owner);
+        vault.proposeRenewer(r);
+        vm.warp(block.timestamp + vault.RENEWER_DELAY());
+        vm.etch(r, abi.encodePacked(hex"ef0100", address(renewer)));
+        vm.expectRevert(ClaimCodeVault.NoRenewerCode.selector);
+        vault.activateRenewer(r);
+
+        // Only that exact form is refused: other 23-byte code is a contract.
+        address small = makeAddr("small");
+        vm.etch(small, abi.encodePacked(hex"000100", address(renewer)));
+        vm.prank(owner);
+        vault.proposeRenewer(small);
+        assertGt(vault.pendingRenewers(small), 0);
+    }
+
     function test_cancelRenewer() public {
         address r = address(new MockRenewer(IERC20(address(usdc)), 1));
         vm.prank(owner);
@@ -892,7 +991,7 @@ contract AdminTest is VaultBase {
         assertEq(vault.maxCodeAmount(), 1000e6);
         address[] memory codes = codesFrom(CODE_PK, 1);
         vm.prank(buyer);
-        vault.create(codes, 1000e6);
+        vault.create(ECDSA_SCHEME, keys(codes), 1000e6);
     }
 
     function test_renewerProposalLapses() public {
@@ -925,9 +1024,9 @@ contract AdminTest is VaultBase {
         bytes memory sig = signRedeem(CODE_PK, r);
         bytes32[] memory proof = new bytes32[](0);
         vm.expectRevert(ClaimCodeVault.NotRenewer.selector);
-        vault.redeem(r, sig, proof);
+        redeem(r, sig, proof);
         r.renewals[0].renewer = address(renewer2);
-        vault.redeem(r, signRedeem(CODE_PK, r), proof);
+        redeem(r, signRedeem(CODE_PK, r), proof);
         assertEq(codes.length, 1);
 
         vm.prank(owner);

@@ -61,10 +61,16 @@ export type Activity =
   | { kind: 'refund'; at: number; tx: string; who: string; amount: number; claimed: boolean }
   /** `who` is the renewer. `activatesAt` is set for a proposal. */
   | { kind: 'renewer'; at: number; tx: string; who: string; change: RenewerChange; activatesAt: number | null }
+  /** `who` is the verifier (the zero address for the vault's own ECDSA check). `activatesAt` is set for a proposal. */
+  | { kind: 'verifier'; at: number; tx: string; who: string; change: VerifierChange; activatesAt: number | null }
   /** `who` is the new owner for ownership changes, else null. `amount` is the new largest code for `limit`. */
   | { kind: 'admin'; at: number; tx: string; who: string | null; change: AdminChange; amount: number | null }
 
 export type RenewerChange = 'proposed' | 'added' | 'cancelled' | 'removed'
+/** `added`: listed for new purchases. `removed`: delisted, its codes still redeem. `unfrozen`: its codes redeem again, not listed. */
+export type VerifierChange = 'proposed' | 'added' | 'cancelled' | 'removed' | 'frozen' | 'unfrozen'
+/** `listed`: sold and redeemed. `delisted`: redeemed only. `frozen`: neither. */
+export type VerifierStatus = 'listed' | 'delisted' | 'frozen'
 export type AdminChange = 'paused' | 'unpaused' | 'limit' | 'ownershipStarted' | 'ownershipTransferred'
 
 export type Bucket = { label: string; codes: number; purchases?: number }
@@ -117,6 +123,17 @@ export type Stats = Summary & {
      * until `closesAt`; after that it lapses, but stays listed until the owner cancels it.
      */
     proposals: { address: string; name: string | null; activatesAt: number; closesAt: number }[]
+    /**
+     * The signature schemes codes are bought and redeemed with, read from the vault as it stands:
+     * its own ECDSA check (the zero address) and any verifier contract that has ever been named.
+     */
+    verifiers: { address: string; name: string | null; status: VerifierStatus }[]
+    /**
+     * Proposed verifiers not yet activated or cancelled, with the same window as a renewer's.
+     * `does` is what activating it would do: put it on sale (`list`), or let a frozen verifier's
+     * codes be redeemed again without putting it back on sale (`unfreeze`).
+     */
+    verifierProposals: { address: string; name: string | null; activatesAt: number; closesAt: number; does: 'list' | 'unfreeze' }[]
   } | null
   /** `gasPrice` is the network fee now and `maxFee` the most the relayer pays, both in wei. */
   relayer: { address: string | null; enabled: boolean; signer: boolean; funded: boolean; affordable: boolean; balance: string; gasPrice: string; maxFee: string }

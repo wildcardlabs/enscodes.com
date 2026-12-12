@@ -630,10 +630,19 @@ const KINDS: Record<Activity['kind'], { text: string; color: string }> = {
   swept: { text: 'Fees swept', color: RELAYED },
   refund: { text: 'Change held', color: CANCELLED },
   renewer: { text: 'Renewers', color: 'var(--red)' },
+  verifier: { text: 'Signature schemes', color: 'var(--red)' },
   admin: { text: 'Settings', color: 'var(--caption)' },
 }
 
 const RENEWER_TEXT = { proposed: 'Renewer proposed', added: 'Renewer added', cancelled: 'Renewer proposal cancelled', removed: 'Renewer removed' } as const
+const VERIFIER_TEXT = {
+  proposed: 'Signature scheme proposed',
+  added: 'Signature scheme put on sale',
+  cancelled: 'Signature scheme proposal cancelled',
+  removed: 'Signature scheme taken off sale',
+  frozen: 'Signature scheme frozen',
+  unfrozen: 'Signature scheme unfrozen',
+} as const
 const ADMIN_TEXT = {
   paused: 'Vault paused',
   unpaused: 'Vault reopened',
@@ -648,6 +657,7 @@ function detail(a: Activity): ReactNode {
   if (a.kind === 'swept') return 'Fees sent to the fee wallet'
   if (a.kind === 'refund') return a.claimed ? 'Held change claimed by the buyer' : 'Change the buyer couldn’t receive, held for them'
   if (a.kind === 'renewer') return a.activatesAt ? `${RENEWER_TEXT[a.change]}, can be activated from ${fmtWhen(a.activatesAt)}` : RENEWER_TEXT[a.change]
+  if (a.kind === 'verifier') return a.activatesAt ? `${VERIFIER_TEXT[a.change]}, can be activated from ${fmtWhen(a.activatesAt)}` : VERIFIER_TEXT[a.change]
   if (a.kind === 'admin') return a.change === 'limit' && a.amount !== null ? `${ADMIN_TEXT.limit} to ${usd(a.amount)}` : ADMIN_TEXT[a.change]
   return (
     <>
@@ -657,7 +667,7 @@ function detail(a: Activity): ReactNode {
   )
 }
 
-const amountOf = (a: Activity): number | null => (a.kind === 'redeemed' ? a.spent : a.kind === 'renewer' || a.kind === 'admin' ? null : a.amount)
+const amountOf = (a: Activity): number | null => (a.kind === 'redeemed' ? a.spent : a.kind === 'renewer' || a.kind === 'verifier' || a.kind === 'admin' ? null : a.amount)
 const fmtWhen = (secs: number) => new Date(secs * 1000).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
 
 function ActivityLog({ stats }: { stats: Stats }) {
@@ -908,25 +918,40 @@ const fmtGwei = (wei: bigint) => {
 
 type Governance = NonNullable<Stats['governance']>
 
+const SCHEME_STATUS = { listed: 'On sale', delisted: 'Redeem only', frozen: 'Frozen' } as const
+
 /**
- * Who controls the vault. A proposed renewer can be activated by anyone once its delay is over,
- * so one the owner didn't expect must be cancelled before then: this is where it shows.
+ * Who controls the vault. A proposed renewer or signature scheme can be activated by anyone once
+ * its delay is over, so one the owner didn't expect must be stopped before then: this is where it
+ * shows.
  */
 function Control({ governance, asOf, address }: { governance: Governance; asOf: number; address: (a: string) => ReactNode }) {
-  const { owner, pendingOwner, renewers, proposals } = governance
-  const stateOf = (p: Governance['proposals'][number]) => (asOf < p.activatesAt ? 'waiting' : asOf <= p.closesAt ? 'ready' : 'lapsed')
-  const live = proposals.filter((p) => stateOf(p) !== 'lapsed')
+  const { owner, pendingOwner, renewers, proposals, verifiers, verifierProposals } = governance
+  const stateOf = (p: { activatesAt: number; closesAt: number }) => (asOf < p.activatesAt ? 'waiting' : asOf <= p.closesAt ? 'ready' : 'lapsed')
+  const live = [...proposals, ...verifierProposals].filter((p) => stateOf(p) !== 'lapsed')
   const label = (a: { address: string; name: string | null }) => (
     <span className="inline-flex items-baseline gap-2">
       {a.name && <span className="text-foreground">{a.name}</span>}
-      {address(a.address)}
+      {/* The vault's own ECDSA check has no contract of its own: its name says what it is. */}
+      {!/^0x0+$/.test(a.address) && address(a.address)}
     </span>
   )
+  const pending = [
+    ...proposals.map((p) => ({ ...p, key: `renewer ${p.address}`, what: 'This renewer', then: '', stop: 'cancel it with cancelRenewer', clear: 'cancelRenewer' })),
+    ...verifierProposals.map((p) => ({
+      ...p,
+      key: `scheme ${p.address}`,
+      what: 'This signature scheme',
+      then: p.does === 'list' ? ' That puts it on sale.' : ' That lets its codes be redeemed again, without putting it back on sale.',
+      stop: 'stop it with freezeVerifier',
+      clear: 'cancelVerifier',
+    })),
+  ]
   return (
     <Tile>
       <CardHeader>
-        <CardTitle>Owner and renewers</CardTitle>
-        <CardDescription>The vault only pays the renewers listed here. A new one waits 2 days after it is proposed.</CardDescription>
+        <CardTitle>Owner, renewers and schemes</CardTitle>
+        <CardDescription>The vault only pays the renewers and only sells the signature schemes listed here. A new one waits 2 days after it is proposed.</CardDescription>
         <CardAction>
           <StatusPill color={live.length || pendingOwner ? 'var(--red)' : 'var(--green)'}>
             {live.length ? `${plural(live.length, 'proposal')} pending` : pendingOwner ? 'Handover pending' : 'No changes pending'}
@@ -940,24 +965,34 @@ function Control({ governance, asOf, address }: { governance: Governance; asOf: 
             ...(pendingOwner ? ([['Handing over to', address(pendingOwner)]] as [string, ReactNode][]) : []),
             ...renewers.map((r, i) => [i === 0 ? 'Renewers' : '', label(r)] as [string, ReactNode]),
             ...(renewers.length === 0 ? ([['Renewers', 'None']] as [string, ReactNode][]) : []),
+            ...verifiers.map(
+              (v, i) =>
+                [
+                  i === 0 ? 'Signature schemes' : '',
+                  <span key={v.address} className="inline-flex items-baseline gap-2">
+                    {label(v)}
+                    <span className={`whitespace-nowrap ${v.status === 'listed' ? 'text-caption' : 'text-red'}`}>{SCHEME_STATUS[v.status]}</span>
+                  </span>,
+                ] as [string, ReactNode],
+            ),
           ]}
         />
-        {proposals.length > 0 && (
+        {pending.length > 0 && (
           <div className="grid gap-3">
-            {proposals.map((p) => {
+            {pending.map((p) => {
               const s = stateOf(p)
               return (
-                <div key={p.address} className="rounded-lg bg-background p-3 text-[13px] leading-[19px]">
+                <div key={p.key} className="rounded-lg bg-background p-3 text-[13px] leading-[19px]">
                   <div className="flex items-center justify-between gap-2">
                     {label(p)}
                     <StatusPill color={s === 'lapsed' ? 'var(--caption)' : 'var(--red)'}>{s === 'waiting' ? 'Proposed' : s === 'ready' ? 'Can be activated' : 'Lapsed'}</StatusPill>
                   </div>
                   <p className="mt-1.5 text-caption">
                     {s === 'waiting'
-                      ? `Anyone can activate it from ${fmtWhen(p.activatesAt)} until ${fmtWhen(p.closesAt)}. If you didn’t propose it, cancel it with cancelRenewer before then.`
+                      ? `${p.what} can be activated by anyone from ${fmtWhen(p.activatesAt)} until ${fmtWhen(p.closesAt)}.${p.then} If you didn’t propose it, ${p.stop} before then.`
                       : s === 'ready'
-                        ? `Anyone can activate it until ${fmtWhen(p.closesAt)}. If you didn’t propose it, cancel it with cancelRenewer now.`
-                        : `Its window closed on ${fmtWhen(p.closesAt)}, so it can no longer be activated. The owner can clear it with cancelRenewer.`}
+                        ? `${p.what} can be activated by anyone until ${fmtWhen(p.closesAt)}.${p.then} If you didn’t propose it, ${p.stop} now.`
+                        : `Its window closed on ${fmtWhen(p.closesAt)}, so it can no longer be activated. The owner can clear it with ${p.clear}.`}
                   </p>
                 </div>
               )

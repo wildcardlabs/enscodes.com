@@ -27,7 +27,7 @@ import { useCopyFeedback } from '@/hooks/use-copy-feedback'
 import { clean, codeFor, keyForSecret, redeemLink } from '@/lib/code'
 import { EXPLORER_URL, VAULT_DEPLOY_BLOCK } from '@/lib/config'
 import { fmtBalance, fmtDateSecs, fmtDelivered, fmtUsdc } from '@/lib/format'
-import { merkleRoot } from '@/lib/merkle'
+import { ecdsaRoot } from '@/lib/merkle'
 import type { ExportItem } from '@/lib/export'
 import { errorMessage } from '@/lib/util'
 import { cn } from '@/lib/utils'
@@ -217,7 +217,7 @@ export default function MyCodes({ go }: { go: Go }) {
       for (const [root, list] of byPurchase) {
         const inOrder = [...list].sort((x, y) => x.index - y.index)
         const secrets = inOrder.map((r) => walletSecret(master, r.order - 1))
-        if (merkleRoot(secrets.map((secret) => keyForSecret(secret).address)) !== root) continue
+        if (ecdsaRoot(secrets.map((secret) => keyForSecret(secret).address)) !== root) continue
         inOrder.forEach((r, i) => found.set(r.id, codeFor(secrets[i], Number(r.block - VAULT_DEPLOY_BLOCK))))
       }
       // Nothing matched: most likely another passkey. Forget it so the next try asks again.
@@ -760,7 +760,7 @@ function RenewedNames({ rows }: { rows: Row[] }) {
                       {r.label}.eth
                     </a>
                   </TableCell>
-                  <TableCell className="whitespace-nowrap tabular-nums" title={`Onchain ID ${r.redemption.code}`}>
+                  <TableCell className="whitespace-nowrap tabular-nums" title={`Onchain ID ${r.redemption.keyHash}`}>
                     No. {r.order} <span className="text-caption">· {fmtUsdc(r.amount)}</span>
                   </TableCell>
                   <TableCell>{fmtDelivered(r.duration)}</TableCell>

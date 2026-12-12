@@ -6,6 +6,11 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {ClaimCodeVault} from "../src/ClaimCodeVault.sol";
 import {Merkle} from "./utils/Merkle.sol";
 
+interface IPermitToken {
+    function DOMAIN_SEPARATOR() external view returns (bytes32);
+    function nonces(address owner) external view returns (uint256);
+}
+
 interface IRenewerView {
     function isRenewable(string calldata label) external view returns (bool);
     function getRenewPrice(string calldata label, uint64 duration, address token) external view returns (uint256);
@@ -26,7 +31,7 @@ contract ForkTest is Test {
     /// One purchase of three codes; the middle one is redeemed, so its proof has real siblings.
     uint256 constant CODE_PK = 0xC0DE;
     uint256 constant INDEX = 1;
-    address[] codes;
+    bytes32[] keyHashes;
     bytes32 root;
     bytes32 id;
     string[] labels;
@@ -51,12 +56,12 @@ contract ForkTest is Test {
 
         deal(address(USDC), buyer, 2000e6);
         for (uint256 i; i < 3; ++i) {
-            codes.push(vm.addr(CODE_PK + i));
+            keyHashes.push(keccak256(abi.encodePacked(vm.addr(CODE_PK + i))));
         }
-        root = Merkle.root(codes);
+        root = Merkle.root(address(0), keyHashes);
         vm.startPrank(buyer);
         USDC.approve(address(vault), type(uint256).max);
-        id = vault.create(codes, 500e6);
+        id = vault.create(address(0), keyHashes, 500e6);
         vm.stopPrank();
     }
 
@@ -93,7 +98,13 @@ contract ForkTest is Test {
 
         uint256 buyerBefore = USDC.balanceOf(buyer);
         vm.prank(makeAddr("recipient"));
-        vault.redeem(r, abi.encodePacked(rr, s, v), Merkle.proof(codes, INDEX));
+        vault.redeem(
+            r,
+            address(0),
+            abi.encodePacked(vm.addr(CODE_PK + INDEX)),
+            abi.encodePacked(rr, s, v),
+            Merkle.proof(address(0), keyHashes, INDEX)
+        );
 
         (,, uint200 used) = vault.batches(id);
         assertEq(used, 1 << INDEX);
@@ -105,6 +116,36 @@ contract ForkTest is Test {
         assertEq(USDC.allowance(address(vault), ETH_RENEWER_V1), 0);
         emit log_named_uint("names", n);
         emit log_named_uint("1 year total (USDC units)", total);
+    }
+
+    /// Real USDC takes the permit's signature as bytes. Mainnet only: the Sepolia test token has
+    /// only the `v, r, s` form.
+    function test_fork_bytesPermit() public {
+        if (block.chainid != 1) vm.skip(true);
+        (address holder, uint256 pk) = makeAddrAndKey("permit buyer");
+        deal(address(USDC), holder, 1000e6);
+        bytes32[] memory one = new bytes32[](1);
+        one[0] = keccak256(abi.encodePacked(vm.addr(CODE_PK + 50)));
+        uint256 total = 100e6 + vault.PROTOCOL_FEE();
+        uint256 deadline = block.timestamp + 1 hours;
+        bytes32 structHash = keccak256(
+            abi.encode(
+                keccak256("Permit(address owner,address spender,uint256 value,uint256 nonce,uint256 deadline)"),
+                holder,
+                address(vault),
+                total,
+                IPermitToken(address(USDC)).nonces(holder),
+                deadline
+            )
+        );
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(
+            pk, keccak256(abi.encodePacked("\x19\x01", IPermitToken(address(USDC)).DOMAIN_SEPARATOR(), structHash))
+        );
+        assertEq(USDC.allowance(holder, address(vault)), 0);
+        vm.prank(holder);
+        vault.createWithPermit(address(0), one, 100e6, deadline, abi.encodePacked(r, s, v));
+        assertEq(USDC.balanceOf(holder), 1000e6 - total);
+        assertEq(USDC.allowance(holder, address(vault)), 0);
     }
 
     function digestOf(ClaimCodeVault.Redeem calldata r) external view returns (bytes32) {
