@@ -4,6 +4,7 @@ description: Ethereum is preparing for quantum computers and AI-speed attacks, w
 date: 2026-12-12
 topic: Engineering
 author: enscodes
+poster: /blog/getting-ready-for-pqai.jpg
 ---
 
 # Getting an Ethereum app ready for pqai
