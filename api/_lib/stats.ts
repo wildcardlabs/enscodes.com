@@ -18,7 +18,7 @@ export type StatsConfig = RelayConfig & {
   deployBlock: bigint
   /** The most blocks one history request may cover. */
   logRange: bigint
-  /** Who may read the dashboard. Null: the vault's owner. */
+  /** An extra address that may read the dashboard, besides the vault's owner and the signers of its Safe. */
   admin: Address | null
   /** The vault's subgraph, read before the chain. Null: the chain only. */
   subgraph: string | null
@@ -52,19 +52,20 @@ export class Denied extends Error {
 
 export type Door = {
   chainId: number
-  admin: Address
+  /** Everyone who may come in: the vault's owner, the signers of the Safe that owns it, and any extra address set for it. */
+  admins: Address[]
   /** The host this request arrived at. */
   host: string | null
   /** The pages allowed to sign in. Empty: only the host the request arrived at. */
   origins: string[]
   now: number
-  /** For an owner that is a contract (a multisig): ask the chain whether the signature is good. */
-  contractSigned?: (message: string, signature: Hex) => Promise<boolean>
+  /** For an address that is a contract (a multisig): ask the chain whether the signature is good. */
+  contractSigned?: (address: Address, message: string, signature: Hex) => Promise<boolean>
 }
 
 /**
  * Let a request in only if it carries a sign-in message for this site, this chain and this moment,
- * signed by the admin. Throws `Denied` otherwise.
+ * signed by one of the admins. Throws `Denied` otherwise.
  */
 export async function admit(body: unknown, door: Door): Promise<void> {
   const again = new Denied(401, 'sign_in')
@@ -98,10 +99,11 @@ export async function admit(body: unknown, door: Door): Promise<void> {
   if (issued > door.now + CLOCK_SKEW || expires <= door.now || expires - issued > MAX_SESSION) throw again
   if (m.notBefore && m.notBefore.getTime() / 1000 > door.now) throw again
 
-  if (!isAddress(m.address, { strict: false }) || getAddress(m.address) !== door.admin) throw new Denied(403, 'forbidden')
+  const who = isAddress(m.address, { strict: false }) ? getAddress(m.address) : null
+  if (!who || !door.admins.includes(who)) throw new Denied(403, 'forbidden')
   let signed = false
-  if (signature.length === 132) signed = await recoverMessageAddress({ message, signature }).then((a) => a === door.admin, () => false)
-  if (!signed && door.contractSigned) signed = await door.contractSigned(message, signature).catch(() => false)
+  if (signature.length === 132) signed = await recoverMessageAddress({ message, signature }).then((a) => a === who, () => false)
+  if (!signed && door.contractSigned) signed = await door.contractSigned(who, message, signature).catch(() => false)
   if (!signed) throw new Denied(403, 'forbidden')
 }
 
@@ -575,15 +577,40 @@ export function summarise(history: VaultEvent[], opts: { now: number; fee: numbe
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } })
 
-/** Who may read the dashboard: the address set for it, or else the vault's owner. Looked up at most once a minute. */
-let owner: { key: string; at: number; address: Address } | null = null
-async function adminOf(client: Client, cfg: StatsConfig): Promise<Address> {
-  if (cfg.admin) return cfg.admin
-  const key = `${cfg.chainId}:${cfg.vault}`
-  if (owner?.key === key && Date.now() - owner.at < 60_000) return owner.address
-  const address = getAddress(await client.readContract({ address: cfg.vault, abi: vaultAbi, functionName: 'owner' }))
-  owner = { key, at: Date.now(), address }
-  return address
+const safeAbi = parseAbi(['function getOwners() view returns (address[])', 'function getThreshold() view returns (uint256)'])
+/** The most signers read from a Safe. */
+const MAX_SIGNERS = 50
+
+/**
+ * If `owner` is a Safe: its signers and how many of them must sign. Null for anything else, a plain
+ * wallet included.
+ */
+async function safeOf(client: Client, owner: Address): Promise<{ threshold: number; signers: Address[] } | null> {
+  try {
+    const [signers, threshold] = await Promise.all([
+      client.readContract({ address: owner, abi: safeAbi, functionName: 'getOwners' }),
+      client.readContract({ address: owner, abi: safeAbi, functionName: 'getThreshold' }),
+    ])
+    if (signers.length === 0 || signers.length > MAX_SIGNERS || threshold === 0n || threshold > BigInt(signers.length)) return null
+    return { threshold: Number(threshold), signers: signers.map((a) => getAddress(a)) }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Who may read the dashboard: the vault's owner, the signers of the Safe that owns it, and the extra
+ * address set for it, if any. Looked up at most once a minute.
+ */
+let admins: { key: string; at: number; list: Address[] } | null = null
+async function adminsOf(client: Client, cfg: StatsConfig): Promise<Address[]> {
+  const key = `${cfg.chainId}:${cfg.vault}:${cfg.admin}`
+  if (admins?.key === key && Date.now() - admins.at < 60_000) return admins.list
+  const owner = getAddress(await client.readContract({ address: cfg.vault, abi: vaultAbi, functionName: 'owner' }))
+  const safe = await safeOf(client, owner)
+  const list = [...new Set([owner, ...(safe?.signers ?? []), ...(cfg.admin ? [cfg.admin] : [])])]
+  admins = { key, at: Date.now(), list }
+  return list
 }
 
 /** A request for the same figures within a few seconds shares one read of the chain. */
@@ -674,6 +701,7 @@ async function governanceNow(client: Client, cfg: StatsConfig, all: VaultEvent[]
   const schemeName = (a: Address) => (a === zeroAddress ? ECDSA_NAME : null)
   return {
     owner,
+    safe: await safeOf(client, getAddress(owner)),
     pendingOwner: /^0x0+$/.test(pendingOwner) ? null : pendingOwner,
     renewers: seen.filter((_, i) => active[i]).map((address) => ({ address, name: name(address) })),
     proposals: seen.flatMap((address, i) =>
@@ -725,14 +753,13 @@ export async function handleStats(request: Request, cfg: StatsConfig): Promise<R
     }
 
     const client = clientFor(cfg)
-    const admin = await adminOf(client, cfg)
     await admit(body, {
       chainId: cfg.chainId,
-      admin,
+      admins: await adminsOf(client, cfg),
       host: request.headers.get('x-forwarded-host') ?? request.headers.get('host'),
       origins: cfg.origins,
       now: Math.floor(now / 1000),
-      contractSigned: (message, signature) => client.verifyMessage({ address: admin, message, signature }),
+      contractSigned: (address, message, signature) => client.verifyMessage({ address, message, signature }),
     })
 
     const key = `${cfg.chainId}:${cfg.vault}`

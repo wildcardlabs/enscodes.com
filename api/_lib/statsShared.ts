@@ -114,6 +114,8 @@ export type Stats = Summary & {
   /** Who controls the vault. Null where the vault can't say (an older vault without these reads). */
   governance: {
     owner: string
+    /** If the owner is a Safe: its signers, and how many of them must sign for it to act. */
+    safe: { threshold: number; signers: string[] } | null
     /** Set while an ownership handover waits for the new owner to accept it. */
     pendingOwner: string | null
     /** Contracts the vault pays for renewals right now. `name` for the ENS contracts we know. */

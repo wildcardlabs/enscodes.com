@@ -2,7 +2,7 @@ import { ArrowUpRight, Fuel, Loader2, LogOut, RefreshCw, TrendingDown, TrendingU
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
 import { Bar, BarChart, CartesianGrid, Line, LineChart, XAxis, YAxis } from 'recharts'
 import { toast } from 'sonner'
-import { type Address, formatGwei, parseEther } from 'viem'
+import { type Address, formatGwei, getAddress, isAddress, parseEther, parseUnits } from 'viem'
 import { Rows, SplitBar, StatusPill, Wrap } from '@/components/ds/primitives'
 import { Logo } from '@/components/ds/Wordmark'
 import { Badge } from '@/components/ui/badge'
@@ -28,10 +28,15 @@ import {
   fmtPercent,
   fmtWait,
   loadStats,
+  type OpenCall,
+  type OwnerCall,
+  ownerRoute,
   period,
   type Range,
   RANGES,
   savedSession,
+  sendAsOwner,
+  sendOpen,
   series,
   type Session,
   signIn,
@@ -50,7 +55,8 @@ import { type Connected, disconnect, useWallet } from '@/lib/wallet'
 /**
  * The owner's dashboard: how the vault is doing, from its own events. It lives at /dashboard and
  * nothing on the site links to it. The numbers come from /api/stats, which only answers a request
- * signed by the vault's owner.
+ * signed by the vault's owner or a signer of the Safe that owns it. From its Operations tab the owner
+ * can also change the vault.
  */
 
 /* One colour per thing, the same in every chart: buying is orange, redeeming blue (as on My codes),
@@ -138,7 +144,7 @@ export default function Dashboard() {
           )
         ) : restoring ? null : !connected ? (
           <>
-            <p className="mt-2 text-[15px] text-body">Log in with the owner’s wallet.</p>
+            <p className="mt-2 text-[15px] text-body">Log in with the owner’s wallet, or a signer of its Safe.</p>
             <WalletChoices className="mt-5" onError={setError} />
           </>
         ) : state === 'forbidden' ? (
@@ -158,7 +164,7 @@ export default function Dashboard() {
           </>
         ) : (
           <>
-            <p className="mt-2 text-[15px] text-body">Sign a message to prove this is the owner’s wallet. It’s free and moves nothing.</p>
+            <p className="mt-2 text-[15px] text-body">Sign a message to prove this wallet may open the dashboard. It’s free and moves nothing.</p>
             <p className="t-code mt-1 text-[13px] text-caption">{truncAddress(connected.address)}</p>
             <Button size="md" className="mt-5" disabled={state === 'signing'} onClick={() => void enter()}>
               {state === 'signing' && <Loader2 className="animate-spin" aria-hidden="true" />}
@@ -884,6 +890,7 @@ function Operations({ stats, refresh }: { stats: Stats; refresh: () => Promise<v
       </Tile>
 
       {governance && <Control governance={governance} asOf={stats.asOf} address={address} />}
+      {governance && <OwnerActions stats={stats} governance={governance} address={address} refresh={refresh} askLogin={() => setLogin(true)} />}
 
       {owed.buyers.length > 0 && (
         <Tile className="lg:col-span-2">
@@ -1001,6 +1008,300 @@ function Control({ governance, asOf, address }: { governance: Governance; asOf: 
         )}
       </CardContent>
     </Tile>
+  )
+}
+
+/** Something the owner is about to send: a set call, or one that first needs an amount or an address. */
+type Ask =
+  | { kind: 'owner'; title: string; text: string; call: OwnerCall }
+  | { kind: 'open'; title: string; text: string; call: OpenCall }
+  | { kind: 'limit' }
+  | { kind: 'propose'; what: 'renewer' | 'scheme' }
+
+const TWO_DAYS = 'Starts the 2-day wait. After it, anyone can activate it'
+
+/**
+ * What the vault's owner can change, as buttons. The owner's own wallet sends them directly; a
+ * signer of the Safe that owns the vault sends them through the Safe, when one signature is enough.
+ * Every one is checked against the vault before the wallet is asked, and the vault has the last word.
+ */
+function OwnerActions({
+  stats,
+  governance,
+  address,
+  refresh,
+  askLogin,
+}: {
+  stats: Stats
+  governance: Governance
+  address: (a: string) => ReactNode
+  refresh: () => Promise<void>
+  askLogin: () => void
+}) {
+  const { connected } = useWallet()
+  const [ask, setAsk] = useState<Ask | null>(null)
+  const route = ownerRoute(governance, connected?.address)
+  const can = route === 'direct' || route === 'safe'
+  const { state, asOf } = stats
+  const builtIn = (a: string) => /^0x0+$/.test(a)
+  const pendingScheme = new Set(governance.verifierProposals.map((p) => p.address.toLowerCase()))
+  const label = (a: { address: string; name: string | null }) => (
+    <span className="inline-flex flex-wrap items-baseline gap-x-2">
+      {a.name && <span className="text-foreground">{a.name}</span>}
+      {!builtIn(a.address) && address(a.address)}
+    </span>
+  )
+  const owner = (text: string, title: string, body: string, call: OwnerCall): Act => ({ text, ask: { kind: 'owner', title, text: body, call } })
+  const freeze = (a: string): Act =>
+    owner('Freeze', 'Freeze this scheme.', 'No new codes can be bought with it, and its codes can’t be redeemed until it is unfrozen. Buyers can still cancel them. Any proposal for it is withdrawn.', {
+      functionName: 'freezeVerifier',
+      args: [getAddress(a)],
+    })
+
+  type Act = { text: string; ask: Ask; anyone?: boolean }
+  const lines: { key: string; what: ReactNode; status: ReactNode; acts: Act[] }[] = [
+    {
+      key: 'sales',
+      what: 'New purchases',
+      status: state.paused ? 'Paused' : 'Open',
+      acts: [
+        state.paused
+          ? owner('Reopen', 'Reopen the vault.', 'Claim codes can be bought again.', { functionName: 'unpause', args: [] })
+          : owner('Pause', 'Pause the vault.', 'No new claim codes can be bought. Codes already bought can still be redeemed or cancelled.', { functionName: 'pause', args: [] }),
+      ],
+    },
+    { key: 'limit', what: 'Largest code', status: usd(state.maxCodeAmount), acts: [{ text: 'Change', ask: { kind: 'limit' } }] },
+    ...governance.renewers.map((r) => ({
+      key: `renewer ${r.address}`,
+      what: label(r),
+      status: 'Renewer',
+      acts: [
+        owner('Remove', 'Remove this renewer.', 'The vault stops paying this contract at once. Adding it back takes a new proposal and the 2-day wait.', {
+          functionName: 'removeRenewer',
+          args: [getAddress(r.address)],
+        }),
+      ],
+    })),
+    ...governance.verifiers.map((v) => ({
+      key: `scheme ${v.address}`,
+      what: label(v),
+      status: `Scheme · ${SCHEME_STATUS[v.status]}`,
+      acts: [
+        ...(v.status === 'listed'
+          ? [
+              owner('Take off sale', 'Take this scheme off sale.', 'No new codes can be bought with it. Codes already bought with it still redeem. Putting it back takes a new proposal and the 2-day wait.', {
+                functionName: 'removeVerifier',
+                args: [getAddress(v.address)],
+              }),
+            ]
+          : []),
+        ...(v.status === 'delisted' && !pendingScheme.has(v.address.toLowerCase())
+          ? [owner('Put on sale', 'Propose putting this scheme on sale.', `${TWO_DAYS} and it goes on sale.`, { functionName: 'proposeVerifier', args: [getAddress(v.address)] })]
+          : []),
+        ...(v.status === 'frozen' && !pendingScheme.has(v.address.toLowerCase())
+          ? [
+              owner('Propose unfreeze', 'Propose unfreezing this scheme.', `${TWO_DAYS} and its codes can be redeemed again. It stays off sale.`, {
+                functionName: 'proposeVerifier',
+                args: [getAddress(v.address)],
+              }),
+            ]
+          : []),
+        ...(v.status !== 'frozen' && !builtIn(v.address) ? [freeze(v.address)] : []),
+      ],
+    })),
+    ...governance.proposals.map((p) => {
+      const ready = asOf >= p.activatesAt && asOf <= p.closesAt
+      return {
+        key: `proposed renewer ${p.address}`,
+        what: label(p),
+        status: `Renewer · ${asOf < p.activatesAt ? `proposed, from ${fmtWhen(p.activatesAt)}` : ready ? `can be activated until ${fmtWhen(p.closesAt)}` : 'proposal lapsed'}`,
+        acts: [
+          ...(ready
+            ? [
+                {
+                  text: 'Activate',
+                  anyone: true,
+                  ask: { kind: 'open', title: 'Activate this renewer.', text: 'The vault starts paying this contract for renewals.', call: { functionName: 'activateRenewer', args: [getAddress(p.address)] } },
+                } satisfies Act,
+              ]
+            : []),
+          owner('Cancel', 'Cancel this proposal.', 'The proposal is withdrawn and can never be activated.', { functionName: 'cancelRenewer', args: [getAddress(p.address)] }),
+        ],
+      }
+    }),
+    ...governance.verifierProposals.map((p) => {
+      const ready = asOf >= p.activatesAt && asOf <= p.closesAt
+      return {
+        key: `proposed scheme ${p.address}`,
+        what: label(p),
+        status: `Scheme · ${asOf < p.activatesAt ? `proposed, from ${fmtWhen(p.activatesAt)}` : ready ? `can be activated until ${fmtWhen(p.closesAt)}` : 'proposal lapsed'}`,
+        acts: [
+          ...(ready
+            ? [
+                {
+                  text: 'Activate',
+                  anyone: true,
+                  ask: {
+                    kind: 'open',
+                    title: 'Activate this scheme.',
+                    text: p.does === 'list' ? 'It goes on sale.' : 'Its codes can be redeemed again. It stays off sale.',
+                    call: { functionName: 'activateVerifier', args: [getAddress(p.address)] },
+                  },
+                } satisfies Act,
+              ]
+            : []),
+          owner('Cancel', 'Cancel this proposal.', 'The proposal is withdrawn and can never be activated.', { functionName: 'cancelVerifier', args: [getAddress(p.address)] }),
+          ...(builtIn(p.address) ? [] : [freeze(p.address)]),
+        ],
+      }
+    }),
+  ]
+
+  const who = !connected
+    ? 'Log in with the owner’s wallet, or a signer of the Safe that owns the vault.'
+    : route === 'direct'
+      ? 'You’re connected as the vault’s owner.'
+      : route === 'safe'
+        ? 'You sign for the Safe that owns the vault. Each change is one transaction from your wallet, through the Safe.'
+        : route === 'more'
+          ? `The Safe that owns the vault needs ${governance.safe?.threshold} signatures. Start these changes in the Safe app.`
+          : 'The connected wallet isn’t the vault’s owner or a signer of its Safe.'
+
+  const act = (a: Act) => (connected ? setAsk(a.ask) : askLogin())
+  return (
+    <Tile className="lg:col-span-2">
+      <CardHeader>
+        <CardTitle>Owner actions</CardTitle>
+        <CardDescription>{who}</CardDescription>
+      </CardHeader>
+      <CardContent className="grid gap-4">
+        <div className="divide-y divide-rule text-[14px]">
+          {lines.map((line) => (
+            <div key={line.key} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-2.5 first:pt-0 last:pb-0">
+              <div className="min-w-0">
+                <div className="font-medium text-foreground">{line.what}</div>
+                <div className="text-[13px] text-caption">{line.status}</div>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {line.acts.map((a) => (
+                  <Button key={a.text} variant="soft" size="sm" disabled={!!connected && !a.anyone && !can} onClick={() => act(a)}>
+                    {a.text}
+                  </Button>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="soft" size="sm" disabled={!!connected && !can} onClick={() => act({ text: '', ask: { kind: 'propose', what: 'renewer' } })}>
+            Propose a renewer
+          </Button>
+          <Button variant="soft" size="sm" disabled={!!connected && !can} onClick={() => act({ text: '', ask: { kind: 'propose', what: 'scheme' } })}>
+            Propose a scheme
+          </Button>
+        </div>
+      </CardContent>
+      {connected && ask && <OwnerDialog ask={ask} close={() => setAsk(null)} from={connected} governance={governance} largest={state.maxCodeAmount} done={refresh} />}
+    </Tile>
+  )
+}
+
+/** Confirm one change, with exactly what will be sent, then send it. */
+function OwnerDialog({ ask, close, from, governance, largest, done }: { ask: Ask; close: () => void; from: Connected; governance: Governance; largest: number; done: () => Promise<void> }) {
+  const [value, setValue] = useState(ask.kind === 'limit' ? String(largest / 1e6) : '')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const route = ownerRoute(governance, from.address)
+
+  // The call to send, once any amount or address typed for it can be used.
+  let call: OwnerCall | OpenCall | null = null
+  let title: string
+  let text: string
+  if (ask.kind === 'limit') {
+    title = 'Change the largest code.'
+    text = 'The most one claim code can be worth, from 1 USDC. Codes already bought are not affected.'
+    try {
+      const amount = /^\d+\.?\d{0,6}$/.test(value) ? parseUnits(value, 6) : 0n
+      if (amount >= 1_000000n && amount <= 2n ** 48n - 1n) call = { functionName: 'setMaxCodeAmount', args: [amount] }
+    } catch {
+      // Not a number yet.
+    }
+  } else if (ask.kind === 'propose') {
+    title = ask.what === 'renewer' ? 'Propose a renewer.' : 'Propose a signature scheme.'
+    text =
+      ask.what === 'renewer'
+        ? `${TWO_DAYS} and the vault pays it for renewals. It must be a contract.`
+        : `${TWO_DAYS} and codes can be bought with it. It must be a verifier contract that cannot change.`
+    if (isAddress(value)) call = { functionName: ask.what === 'renewer' ? 'proposeRenewer' : 'proposeVerifier', args: [getAddress(value)] }
+  } else {
+    ;({ title, text, call } = ask)
+  }
+  const open = ask.kind === 'open'
+  const typed = ask.kind === 'limit' || ask.kind === 'propose'
+
+  const send = async () => {
+    if (!call) return
+    setError(null)
+    setBusy(true)
+    try {
+      if (open) await sendOpen(from.client, from.address, call as OpenCall)
+      else await sendAsOwner(from.client, from.address, getAddress(governance.owner), call as OwnerCall)
+      toast.success('Done.')
+      close()
+      await done()
+    } catch (err) {
+      setError(errorMessage(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const shown = (a: unknown) => (typeof a === 'bigint' ? usd(Number(a)) : truncAddress(String(a)))
+  return (
+    <Dialog open onOpenChange={(o) => !o && !busy && close()}>
+      <DialogContent className="gap-0 p-7">
+        <DialogTitle className="t-display text-[24px] leading-[28px]">{title}</DialogTitle>
+        <DialogDescription className="mt-2 text-[15px] leading-[22px] text-body">{text}</DialogDescription>
+        {typed && (
+          <>
+            <label htmlFor="owner-value" className="mt-5 text-[14px] font-medium text-heading">
+              {ask.kind === 'limit' ? 'Largest code, in USDC' : 'Contract address'}
+            </label>
+            <Input
+              id="owner-value"
+              inputMode={ask.kind === 'limit' ? 'decimal' : 'text'}
+              autoComplete="off"
+              spellCheck={false}
+              value={value}
+              onChange={(e) => setValue(e.target.value.replace(',', '.').trim())}
+              placeholder={ask.kind === 'limit' ? '500' : '0x…'}
+              className="mt-1.5 h-10 bg-background text-[15px]"
+            />
+          </>
+        )}
+        <div className="panel mt-5 p-4">
+          <Rows
+            rows={[
+              ['Vault call', <span className="t-code text-[13px]">{call ? `${call.functionName}(${call.args.map(shown).join(', ')})` : '–'}</span>],
+              ['From', <span className="t-code text-[13px]" title={from.address}>{truncAddress(from.address)}</span>],
+              ...(open || route === 'direct'
+                ? []
+                : ([['Through the Safe', <span className="t-code text-[13px]" title={governance.owner}>{truncAddress(governance.owner)}</span>]] as [ReactNode, ReactNode][])),
+            ]}
+          />
+        </div>
+        {error && <p className="mt-2 text-[13px] text-red">{error}</p>}
+        <div className="mt-5 grid grid-cols-2 gap-2">
+          <Button variant="soft" size="md" disabled={busy} onClick={close}>
+            Not now
+          </Button>
+          <Button size="md" disabled={busy || !call} onClick={() => void send()}>
+            {busy && <Loader2 className="animate-spin" aria-hidden="true" />}
+            Send
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
   )
 }
 

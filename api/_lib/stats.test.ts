@@ -9,7 +9,7 @@ const NOW = 1_800_000_000
 const owner = privateKeyToAccount(generatePrivateKey())
 const stranger = privateKeyToAccount(generatePrivateKey())
 
-const door = (over: Partial<Door> = {}): Door => ({ chainId: 11155111, admin: owner.address, host: 'enscodes.com', origins: ['https://enscodes.com'], now: NOW, ...over })
+const door = (over: Partial<Door> = {}): Door => ({ chainId: 11155111, admins: [owner.address], host: 'enscodes.com', origins: ['https://enscodes.com'], now: NOW, ...over })
 
 type Fields = Partial<Parameters<typeof createSiweMessage>[0]>
 async function signIn(account = owner, over: Fields = {}) {
@@ -64,6 +64,27 @@ test('a contract owner is asked onchain', async () => {
   await admit(body, door({ contractSigned: async () => true }))
   await refused(body, door({ contractSigned: async () => false }), 403)
   await refused(body, door({ contractSigned: async () => Promise.reject(new Error('rpc down')) }), 403)
+})
+
+test('a signer of the Safe that owns the vault signs in', async () => {
+  const signer = privateKeyToAccount(generatePrivateKey())
+  const d = door({ admins: [owner.address, signer.address] })
+  await admit(await signIn(signer), d)
+  await admit(await signIn(), d)
+  await refused(await signIn(stranger), d, 403)
+  // One signer's address with another admin's signature.
+  await refused({ message: (await signIn(signer)).message, signature: (await signIn()).signature }, d, 403)
+  // Nobody is let in when the list is empty.
+  await refused(await signIn(signer), door({ admins: [] }), 403)
+})
+
+test('the chain is asked about the address that signs in, not another admin', async () => {
+  const safe = privateKeyToAccount(generatePrivateKey())
+  const asked: Address[] = []
+  const d = door({ admins: [owner.address, safe.address], contractSigned: async (address) => (asked.push(address), address === safe.address) })
+  await admit(await signIn(stranger, { address: safe.address }), d)
+  await refused(await signIn(stranger, { address: owner.address }), d, 403)
+  assert.deepEqual(asked, [safe.address, owner.address])
 })
 
 test('the dashboard address comes from the environment when set', () => {

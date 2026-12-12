@@ -1,4 +1,4 @@
-import { type Address, getAddress, type Hex, parseEventLogs, type WalletClient } from 'viem'
+import { type Address, concat, encodeFunctionData, getAddress, type Hex, isAddressEqual, pad, parseAbi, parseEventLogs, type WalletClient, zeroAddress } from 'viem'
 import { createSiweMessage, generateSiweNonce } from 'viem/siwe'
 import { type Day, MAX_SESSION, SIGN_IN_STATEMENT, type Stats } from '../../../api/_lib/statsShared'
 import { vaultAbi } from './abi'
@@ -61,7 +61,7 @@ export async function signIn(wallet: WalletClient, address: Address): Promise<Se
   return session
 }
 
-/** `sign_in`: the session is missing or over. `forbidden`: this wallet isn't the owner's. */
+/** `sign_in`: the session is missing or over. `forbidden`: this wallet is not the owner's, nor a signer of its Safe. */
 export class DashboardError extends Error {
   constructor(readonly kind: 'sign_in' | 'forbidden' | 'unavailable') {
     super(kind)
@@ -103,6 +103,65 @@ export async function sweepFees(wallet: WalletClient, from: Address): Promise<bi
   const receipt = await landed(await wallet.writeContract({ ...call, chain: wallet.chain }))
   const [swept] = parseEventLogs({ abi: vaultAbi, eventName: 'FeesSwept', logs: receipt.logs })
   return swept?.args.amount ?? 0n
+}
+
+/** What only the vault's owner can do. */
+export type OwnerCall =
+  | { functionName: 'pause' | 'unpause'; args: readonly [] }
+  | { functionName: 'setMaxCodeAmount'; args: readonly [bigint] }
+  | { functionName: 'proposeRenewer' | 'cancelRenewer' | 'removeRenewer'; args: readonly [Address] }
+  | { functionName: 'proposeVerifier' | 'cancelVerifier' | 'removeVerifier' | 'freezeVerifier'; args: readonly [Address] }
+
+/** What anyone can do once a proposal's delay is over. */
+export type OpenCall = { functionName: 'activateRenewer' | 'activateVerifier'; args: readonly [Address] }
+
+type Governance = NonNullable<Stats['governance']>
+const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
+
+/**
+ * How `wallet` can act as the vault's owner: it is the owner (`direct`), or it signs for the Safe
+ * that owns the vault and one signature is enough (`safe`). `more`: it signs for that Safe, which
+ * needs other signers too. Null: it cannot.
+ */
+export function ownerRoute(governance: Governance, wallet: string | null | undefined): 'direct' | 'safe' | 'more' | null {
+  if (!wallet) return null
+  if (same(wallet, governance.owner)) return 'direct'
+  if (!governance.safe?.signers.some((s) => same(s, wallet))) return null
+  return governance.safe.threshold === 1 ? 'safe' : 'more'
+}
+
+const safeAbi = parseAbi([
+  'function execTransaction(address to, uint256 value, bytes data, uint8 operation, uint256 safeTxGas, uint256 baseGas, uint256 gasPrice, address gasToken, address refundReceiver, bytes signatures) payable returns (bool success)',
+])
+
+/**
+ * Send one of the owner's calls to the vault, from the owner itself or through the Safe that owns
+ * the vault. Through the Safe it is one transaction from a signer: the Safe takes the sender as
+ * having approved it (the signer's address, then zero, then type 1), so nothing is signed first,
+ * and with no gas refund asked for it reverts if the call inside it fails.
+ */
+export async function sendAsOwner(wallet: WalletClient, from: Address, owner: Address, call: OwnerCall): Promise<void> {
+  await ensureChainFor(wallet)
+  // Run the call as the owner first: what the vault says about it is the useful answer.
+  await publicClient.simulateContract({ account: owner, address: VAULT, abi: vaultAbi, ...call } as never)
+  if (isAddressEqual(from, owner)) {
+    await landed(await wallet.writeContract({ account: from, address: VAULT, abi: vaultAbi, chain: wallet.chain, ...call } as never))
+    return
+  }
+  const data = encodeFunctionData({ abi: vaultAbi, ...call } as never)
+  const signatures = concat([pad(from, { size: 32 }), pad('0x00', { size: 32 }), '0x01'])
+  const exec = { account: from, address: owner, abi: safeAbi, functionName: 'execTransaction', args: [VAULT, 0n, data, 0, 0n, 0n, 0n, zeroAddress, zeroAddress, signatures] } as const
+  const { result } = await publicClient.simulateContract(exec)
+  if (!result) throw new Error('The Safe would not run this.')
+  await landed(await wallet.writeContract({ ...exec, chain: wallet.chain }))
+}
+
+/** Activate a proposal whose delay is over. Any wallet may do this. */
+export async function sendOpen(wallet: WalletClient, from: Address, call: OpenCall): Promise<void> {
+  await ensureChainFor(wallet)
+  const request = { account: from, address: VAULT, abi: vaultAbi, ...call } as const
+  await publicClient.simulateContract(request)
+  await landed(await wallet.writeContract({ ...request, chain: wallet.chain }))
 }
 
 /** Send ETH from the connected wallet to the relayer, which spends it on network fees. */
