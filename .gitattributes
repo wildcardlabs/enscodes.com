@@ -1,0 +1,5 @@
+# Keep GitHub's language bar and diffs about our own code.
+contracts/lib/** linguist-vendored
+web/src/lib/abi.ts linguist-generated
+indexer/abis/** linguist-generated
+**/package-lock.json linguist-generated

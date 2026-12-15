@@ -306,7 +306,7 @@ let signerCheck: { at: number; ok: Promise<boolean> } | null = null
 function signerWorks(account: LocalAccount): Promise<boolean> {
   const now = Date.now()
   if (signerCheck && (now - signerCheck.at < 60_000 || signerCheck.ok === SIGNER_OK)) return signerCheck.ok
-  const ok = account.signMessage({ message: 'ens.codes relayer self-check' }).then(
+  const ok = account.signMessage({ message: 'enscodes.com relayer self-check' }).then(
     () => {
       signerCheck = { at: now, ok: SIGNER_OK }
       return true
