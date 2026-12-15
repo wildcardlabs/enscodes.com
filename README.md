@@ -12,6 +12,8 @@
   &nbsp;·&nbsp;
   <a href="#architecture">Architecture</a>
   &nbsp;·&nbsp;
+  <a href="#post-quantum-signatures">Post-quantum</a>
+  &nbsp;·&nbsp;
   <a href="#run-it-locally">Run it locally</a>
 </p>
 
@@ -104,6 +106,15 @@ on Ethereum, with its source verified.
 | **Relayer**: sends redemptions when we cover the network fee | [`api/`](api) |
 | **Indexer**: the vault's history as a subgraph, so pages load it in one request | [`indexer/`](indexer) |
 | **Pricing**: the longest renewal a budget buys | [`ens-budget`](https://github.com/wildcardlabs/ens-budget) |
+
+<br>
+
+## Post-quantum signatures
+
+Ethereum is preparing for post-quantum signatures, and so are we. The vault was built so that new
+signature schemes, such as leanSPHINCS, can be added without redeploying it: codes already sold keep
+working, and new codes can use the new scheme. Read how in
+[Getting an Ethereum app ready for post-quantum signatures](https://enscodes.com/blog/post-quantum-ethereum-apps).
 
 <br>
 
