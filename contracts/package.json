@@ -1,19 +1,12 @@
 {
-  "name": "contracts",
-  "version": "1.0.0",
-  "description": "**Foundry is a blazing fast, portable and modular toolkit for Ethereum application development written in Rust.**",
-  "main": "index.js",
-  "directories": {
-    "lib": "lib",
-    "test": "test"
-  },
+  "name": "ens-codes-contracts",
+  "private": true,
+  "description": "ClaimCodeVault, its tests and its deploy script, built with Foundry. npm only supplies OpenZeppelin.",
+  "license": "MIT",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "build": "forge build",
+    "test": "forge test"
   },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
-  "type": "commonjs",
   "dependencies": {
     "@openzeppelin/contracts": "^5.6.1"
   }
