@@ -113,6 +113,7 @@ on Ethereum, with its source verified.
 | :-- | :-: | :-: | :-: | :-: | :-- |
 | ClaimCodeVault, November 2026 | 0 | 0 | 1 (resolved) | 3 (resolved) | [PDF](audits/2026-11-ens-codes-security-review.pdf) |
 | AuditAgent scan, November 2026 | 0 | 0 | 1 (resolved) | 1 (resolved) | [PDF](audits/2026-11-auditagent-scan.pdf) |
+| AuditAgent scan, December 2026 | 0 | 0 | 0 | 1 (acknowledged) | [PDF](audits/2026-12-auditagent-scan.pdf) |
 
 <br>
 
