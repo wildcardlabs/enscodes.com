@@ -166,12 +166,11 @@ const GAS_CEILING = 3_000_000n
 /** The balance below which the relayer reports itself unavailable: one large redemption's worth. */
 const FLOOR_GAS = 1_200_000n
 /**
- * Roughly what a redemption uses, for saying ahead of time how many names the relayer will cover. On
- * mainnet one name has used up to about 250,000 gas and each further name about 73,000 more. A request
- * is still checked against its own estimate when it is sent.
+ * What a typical one-name redemption uses, for the dashboard's figure only. Names renewed through
+ * ETHRegistrar have used about 158,000 gas on mainnet; through ETHRenewerV1, about 240,000. The site
+ * and the relayer price each redemption from its own gas estimate.
  */
-const GAS_ONE_NAME = 260_000n
-const GAS_EACH_MORE = 80_000n
+const GAS_TYPICAL = 160_000n
 /** An ETH price older than this is not used: Chainlink's feed updates at least hourly. */
 const MAX_PRICE_AGE = 2n * 60n * 60n
 
@@ -186,18 +185,12 @@ export function costMicroUsd(gas: bigint, perGas: bigint, price: EthPrice): bigi
 }
 
 /**
- * How many names one sponsored redemption may renew right now, from 0 to the site's limit. `perGas`
- * is what a transaction pays per gas (the base fee and the tip) and `maxFeePerGas` the most it may
- * pay, which the gwei ceiling bounds. With a dollar cap, a missing price means none.
+ * Whether the relayer can sponsor anything right now: the fee is under the gwei ceiling and, with a
+ * dollar cap, there is a usable ETH price. Whether it pays for a given redemption depends on that
+ * redemption's gas, which the site estimates before it offers and the relayer again when it sends.
  */
-export function namesCovered(cfg: Pick<RelayConfig, 'maxFeePerGas' | 'maxFeeUsd'>, fee: { perGas: bigint; maxFeePerGas: bigint }, price: EthPrice | null): number {
-  if (fee.maxFeePerGas > cfg.maxFeePerGas) return 0
-  if (cfg.maxFeeUsd === null) return MAX_NAMES
-  if (!price) return 0
-  for (let n = MAX_NAMES; n > 0; n--) {
-    if (costMicroUsd(GAS_ONE_NAME + BigInt(n - 1) * GAS_EACH_MORE, fee.perGas, price) <= cfg.maxFeeUsd) return n
-  }
-  return 0
+export function canSponsor(cfg: Pick<RelayConfig, 'maxFeePerGas' | 'maxFeeUsd'>, fee: { maxFeePerGas: bigint }, price: EthPrice | null): boolean {
+  return fee.maxFeePerGas <= cfg.maxFeePerGas && (cfg.maxFeeUsd === null || price !== null)
 }
 
 /** Whether a price can be used at `now` (seconds): a positive answer, no older than `MAX_PRICE_AGE`. */
@@ -395,7 +388,7 @@ function limited(caller: string, now: number): boolean {
   return ++c.count > CALLS_PER_MINUTE
 }
 
-let availability: { at: number; funded: boolean; names: number; perGas: bigint; price: EthPrice | null } | null = null
+let availability: { at: number; funded: boolean; affordable: boolean; perGas: bigint; price: EthPrice | null } | null = null
 
 /**
  * Can this deployment actually sign? Asked once per instance (and again a minute after a failure)
@@ -443,9 +436,10 @@ export async function handle(request: Request, cfg: RelayConfig): Promise<Respon
 }
 
 /**
- * `enabled` and `sponsorsUpTo` are all the site needs: the relayer can sign, has gas, and covers the
- * fee for a redemption of up to that many names. The other fields say which of those is missing, and
- * what a redemption costs now, for whoever operates it.
+ * `enabled` says the relayer can sign, has gas and can sponsor at today's fee. `perGas`, `ethUsd` and
+ * `maxFeeUsd` let the site price a redemption from its own gas estimate, the way the relayer will:
+ * gas × perGas × ethUsd must stay under the cap. The other fields say what is missing, and what a
+ * typical redemption costs now, for whoever operates it.
  */
 export async function info(cfg: RelayConfig) {
   if (!cfg.account) return { enabled: false as const, chainId: cfg.chainId }
@@ -454,21 +448,19 @@ export async function info(cfg: RelayConfig) {
     try {
       const client = clientFor(cfg)
       const [balance, fee] = await Promise.all([client.getBalance({ address: cfg.account.address }), feeNow(client, cfg)])
-      availability = { at: now, funded: balance >= FLOOR_GAS * fee.maxFeePerGas, names: namesCovered(cfg, fee, fee.price), perGas: fee.perGas, price: fee.price }
+      availability = { at: now, funded: balance >= FLOOR_GAS * fee.maxFeePerGas, affordable: canSponsor(cfg, fee, fee.price), perGas: fee.perGas, price: fee.price }
     } catch {
-      availability = { at: now, funded: false, names: 0, perGas: 0n, price: null }
+      availability = { at: now, funded: false, affordable: false, perGas: 0n, price: null }
     }
   }
   const signer = await signerWorks(cfg.account)
-  const { funded, names, perGas, price } = availability
-  const affordable = names > 0
+  const { funded, affordable, perGas, price } = availability
   return {
     enabled: signer && funded && affordable,
     chainId: cfg.chainId,
     vault: cfg.vault,
     relayer: cfg.account.address,
     schemes: cfg.schemes,
-    sponsorsUpTo: signer && funded ? names : 0,
     signer,
     funded,
     affordable,
@@ -477,8 +469,8 @@ export async function info(cfg: RelayConfig) {
     /** ETH in USD, and when the feed last updated (seconds); null without a dollar cap or a usable price. */
     ethUsd: price ? Number(price.answer) / 10 ** price.decimals : null,
     ethUsdAt: price ? Number(price.updatedAt) : null,
-    /** What one name is expected to cost now, in dollars; null without a price. */
-    oneNameUsd: price ? Number(costMicroUsd(GAS_ONE_NAME, perGas, price)) / 1e6 : null,
+    /** What a typical one-name redemption costs now, in dollars; null without a price. */
+    oneNameUsd: price ? Number(costMicroUsd(GAS_TYPICAL, perGas, price)) / 1e6 : null,
     /** The dollar cap on a sponsored redemption; null when only the gwei ceiling applies. */
     maxFeeUsd: cfg.maxFeeUsd === null ? null : Number(cfg.maxFeeUsd) / 1e6,
   }

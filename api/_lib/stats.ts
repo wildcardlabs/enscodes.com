@@ -659,7 +659,6 @@ async function build(client: Client, cfg: StatsConfig): Promise<Stats> {
       gasPrice: gasPrice.toString(),
       maxFee: cfg.maxFeePerGas.toString(),
       maxFeeUsd: cfg.maxFeeUsd === null ? null : Number(cfg.maxFeeUsd) / 1e6,
-      sponsorsUpTo: ('sponsorsUpTo' in relayer && relayer.sponsorsUpTo) || 0,
       oneNameUsd: ('oneNameUsd' in relayer && relayer.oneNameUsd) || null,
       ethUsd: ('ethUsd' in relayer && relayer.ethUsd) || null,
       ethUsdAt: ('ethUsdAt' in relayer && relayer.ethUsdAt) || null,

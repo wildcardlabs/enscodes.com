@@ -827,8 +827,7 @@ function Operations({ stats, refresh }: { stats: Stats; refresh: () => Promise<v
               ...(priced
                 ? ([
                     ['Covers up to', `${dollars(relayer.maxFeeUsd!)} a redemption`],
-                    ['One name now', relayer.oneNameUsd !== null ? `About ${dollars(relayer.oneNameUsd)}` : '–'],
-                    ['Names covered now', relayer.sponsorsUpTo ? `Up to ${relayer.sponsorsUpTo}` : 'None'],
+                    ['One name now', relayer.oneNameUsd !== null ? `About ${dollars(relayer.oneNameUsd)}, typically` : '–'],
                     ['ETH price', relayer.ethUsd !== null ? `${dollars(relayer.ethUsd)} · Chainlink, ${fmtAgo(relayer.ethUsdAt!, stats.asOf)}` : 'Unavailable'],
                   ] as [string, string][])
                 : ([['Stops sponsoring above', `${fmtGwei(BigInt(relayer.maxFee))} gwei`]] as [string, string][])),
