@@ -24,16 +24,15 @@ import { ScrollX } from '@/components/ui/scroll-x'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { useCopyFeedback } from '@/hooks/use-copy-feedback'
-import { clean, codeFor, keyForSecret, redeemLink } from '@/lib/code'
+import { clean, codeFor, redeemLink } from '@/lib/code'
 import { EXPLORER_URL, VAULT_DEPLOY_BLOCK } from '@/lib/config'
 import { fmtBalance, fmtDateSecs, fmtDelivered, fmtUsdc } from '@/lib/format'
-import { ecdsaRoot } from '@/lib/merkle'
 import type { ExportItem } from '@/lib/export'
 import { errorMessage } from '@/lib/util'
 import { cn } from '@/lib/utils'
-import { blockTimes, cancelCodes, cancelledBits, purchasesBy, type Redemption, redemptionsOf, usedBits } from '@/lib/vault'
+import { blockTimes, cancelCodes, cancelledBits, keyHashesOf, purchasesBy, type Redemption, redemptionsOf, usedBits } from '@/lib/vault'
 import { sameAccount, useWallet } from '@/lib/wallet'
-import { forget, masterOf, walletSecret } from '@/lib/walletCodes'
+import { forget, madeBy, masterOf, walletSecret } from '@/lib/walletCodes'
 
 /**
  * One code this wallet bought. The vault stores purchases, not codes, so a code is known by its
@@ -194,9 +193,9 @@ export default function MyCodes({ go }: { go: Go }) {
   }, [load])
 
   /**
-   * Re-derive this wallet's codes. Code number n comes from the buyer's passkey and n; a purchase's
-   * codes are shown only if they reproduce the root the vault stored for it, which proves they are
-   * the codes that were bought.
+   * Re-derive this wallet's codes. Code number n comes from the buyer's passkey and n. A purchase's
+   * codes are shown only if the passkey made it: its first and last codes must match the key hashes
+   * the purchase listed (`madeBy`), so a purchase costs two keys to check however many codes it holds.
    *
    * A wallet's codes can come from more than one passkey (one was lost and another used since), so
    * each passkey shows the purchases it made, and `another` asks for a further passkey to show more.
@@ -211,14 +210,24 @@ export default function MyCodes({ go }: { go: Go }) {
     setUnlocking(true)
     setError(null)
     try {
+      // A row's id is "<purchase id>:<index>".
       const byPurchase = new Map<string, Row[]>()
-      for (const r of rows) byPurchase.set(r.root, [...(byPurchase.get(r.root) ?? []), r])
+      for (const r of rows) {
+        const id = r.id.split(':')[0]
+        byPurchase.set(id, [...(byPurchase.get(id) ?? []), r])
+      }
+      // Purchases another passkey already showed are not checked again.
+      const hidden = [...byPurchase].filter(([, list]) => !list.every((r) => codes?.has(r.id)))
+      const made = await Promise.all(
+        hidden.map(async ([id, list]) => {
+          const inOrder = [...list].sort((x, y) => x.index - y.index)
+          const keyHashes = await keyHashesOf({ id: id as Hex, tx: inOrder[0].tx })
+          return madeBy(master, { root: inOrder[0].root, count: inOrder.length }, inOrder[0].order - 1, keyHashes) ? inOrder : null
+        }),
+      )
       const found = new Map<string, string>()
-      for (const [root, list] of byPurchase) {
-        const inOrder = [...list].sort((x, y) => x.index - y.index)
-        const secrets = inOrder.map((r) => walletSecret(master, r.order - 1))
-        if (ecdsaRoot(secrets.map((secret) => keyForSecret(secret).address)) !== root) continue
-        inOrder.forEach((r, i) => found.set(r.id, codeFor(secrets[i], Number(r.block - VAULT_DEPLOY_BLOCK))))
+      for (const inOrder of made) {
+        inOrder?.forEach((r) => found.set(r.id, codeFor(walletSecret(master, r.order - 1), Number(r.block - VAULT_DEPLOY_BLOCK))))
       }
       // Nothing matched: most likely another passkey. Forget it so the next try asks again.
       if (found.size === 0 && rows.length > 0) {

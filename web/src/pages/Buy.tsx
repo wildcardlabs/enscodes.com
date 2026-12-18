@@ -20,7 +20,7 @@ import { soldLengths } from '@/lib/pricing'
 import { errorMessage } from '@/lib/util'
 import { celebrate } from '@/lib/celebrate'
 import { cn } from '@/lib/utils'
-import { acceptsCode, batchId, createCodes, maxBatch, maxCodeAmount, protocolFee, purchasesBy, readBatch, usdcBalance, type WalletStep } from '@/lib/vault'
+import { acceptsCode, batchId, createCodes, keyHashesOf, maxBatch, maxCodeAmount, protocolFee, purchasesBy, readBatch, usdcBalance, type WalletStep } from '@/lib/vault'
 import { sameAccount, useWallet } from '@/lib/wallet'
 import { isMobile } from '@/lib/walletconnect'
 import { forget, madeAny, masterOf, walletSecret } from '@/lib/walletCodes'
@@ -117,7 +117,7 @@ export default function Buy({ go }: { go: Go }) {
       const before = await purchasesBy(connected.address, VAULT_DEPLOY_BLOCK)
       // A passkey that made none of this wallet's earlier codes may be a mistake, or the old one may be
       // gone. Say what that means and let the person pick another or carry on.
-      while (before.length && !madeAny(master, before)) {
+      while (before.length && !(await madeAny(master, before, keyHashesOf))) {
         setStage(null)
         const choice = await otherPasskey.ask()
         if (!choice) return

@@ -728,6 +728,29 @@ export async function purchasesBy(buyer: Address, fromBlock: bigint): Promise<Pu
   return found.sort(chainOrder).map(({ logIndex: _, ...p }) => p)
 }
 
+/**
+ * The key hash of each code in a purchase, in code order, from the `Issued` events of the transaction
+ * that made it. One request per purchase, kept for the rest of the visit.
+ */
+const issued = new Map<string, Promise<Hex[]>>()
+export function keyHashesOf(purchase: { id: Hex; tx: Hex }): Promise<Hex[]> {
+  const id = purchase.id.toLowerCase()
+  let found = issued.get(id)
+  if (!found) {
+    found = publicClient.getTransactionReceipt({ hash: purchase.tx }).then((receipt) => {
+      const fromVault = receipt.logs.filter((l) => isAddressEqual(l.address, VAULT))
+      return parseEventLogs({ abi: vaultAbi, eventName: 'Issued', logs: fromVault })
+        .filter((e) => e.args.id.toLowerCase() === id)
+        .sort((a, b) => (a.args.index < b.args.index ? -1 : 1))
+        .map((e) => e.args.keyHash.toLowerCase() as Hex)
+    })
+    // A failed read is tried again next time rather than kept.
+    found.catch(() => issued.delete(id))
+    issued.set(id, found)
+  }
+  return found
+}
+
 /** The used bits of each purchase (redeemed or cancelled), by purchase id. Sent as one request. */
 export async function usedBits(ids: Hex[]): Promise<Map<Hex, bigint>> {
   const states = await Promise.all(ids.map((id) => readBatch(id)))
