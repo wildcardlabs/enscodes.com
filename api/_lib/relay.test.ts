@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { keccak256, parseGwei, recoverTransactionAddress, serializeTransaction, type Hex } from 'viem'
 import { generatePrivateKey, privateKeyToAccount, sign } from 'viem/accounts'
 import { solve, type Pricing } from 'ens-budget'
-import { configFromEnv, parseRedeem, RELAYED_SCHEMES, unspent } from './relay.js'
+import { configFromEnv, costMicroUsd, namesCovered, parseRedeem, RELAYED_SCHEMES, unspent, usablePrice, type EthPrice } from './relay.js'
 import { kmsAccount, parseDerSignature } from './signer.js'
 
 const KEY = generatePrivateKey()
@@ -197,4 +197,46 @@ test('settings: no signer means relaying is off; a half-set signer is an error',
   assert.deepEqual(urls.slice(0, 3), ['https://a.example', 'https://b.example', 'https://site.example'], 'named RPCs, then the site\'s own')
   assert.ok(urls.length > 3, 'public RPCs stay as the last resort')
   assert.equal(configFromEnv({ ...base, VITE_RPC_URL: 'https://site.example' }).rpcUrls[0], 'https://site.example')
+})
+
+// ETH at $1,422.76 with Chainlink's 8 decimals, updated at t = 1,000,000.
+const PRICE: EthPrice = { answer: 142_276_000_000n, decimals: 8, updatedAt: 1_000_000n }
+
+test('a fee is priced in millionths of a dollar', () => {
+  // 240,000 gas at 0.1 gwei is 0.000024 ETH, which is $0.034146 at $1,422.76.
+  assert.equal(costMicroUsd(240_000n, parseGwei('0.1'), PRICE), 34_146n)
+  assert.equal(costMicroUsd(0n, parseGwei('0.1'), PRICE), 0n)
+})
+
+test('the relayer covers as many names as fit under the dollar cap', () => {
+  const cfg = { maxFeePerGas: parseGwei('3'), maxFeeUsd: 50_000n }
+  const fee = { perGas: parseGwei('0.1'), maxFeePerGas: parseGwei('0.12') }
+  // At 0.1 gwei one name is about $0.037, two about $0.048 and three about $0.060.
+  assert.equal(namesCovered(cfg, fee, PRICE), 2)
+  assert.equal(namesCovered(cfg, { perGas: parseGwei('0.01'), maxFeePerGas: parseGwei('0.012') }, PRICE), 5, 'cheap enough for the site\'s limit')
+  assert.equal(namesCovered(cfg, { perGas: parseGwei('1'), maxFeePerGas: parseGwei('1.2') }, PRICE), 0, 'not even one name')
+  assert.equal(namesCovered(cfg, fee, null), 0, 'no price, no sponsoring under a dollar cap')
+  assert.equal(namesCovered(cfg, { ...fee, maxFeePerGas: parseGwei('4') }, PRICE), 0, 'the gwei ceiling still applies')
+  assert.equal(namesCovered({ ...cfg, maxFeeUsd: null }, fee, null), 5, 'without a dollar cap only the gwei ceiling counts')
+})
+
+test('a price that is old, zero or negative is not used', () => {
+  assert.equal(usablePrice(PRICE, PRICE.updatedAt + 7_200n), PRICE)
+  assert.equal(usablePrice(PRICE, PRICE.updatedAt + 7_201n), null)
+  assert.equal(usablePrice({ ...PRICE, answer: 0n }, PRICE.updatedAt), null)
+  assert.equal(usablePrice({ ...PRICE, answer: -1n }, PRICE.updatedAt), null)
+  assert.equal(usablePrice(null, PRICE.updatedAt), null)
+})
+
+test('settings: mainnet caps a sponsored redemption at $0.05; other chains only by gwei unless set', () => {
+  const vault = '0x142510eecbb2d75fd0e463a6af08579b2355f74c'
+  const main = configFromEnv({ VITE_CHAIN_ID: '1', VITE_VAULT: vault })
+  assert.equal(main.maxFeeUsd, 50_000n)
+  assert.equal(main.ethUsdFeed, '0x5f4eC3Df9cbd43714FE2740f5E3616155c5b8419')
+  assert.equal(configFromEnv({ VITE_CHAIN_ID: '1', VITE_VAULT: vault, RELAYER_MAX_FEE_USD: '0.08' }).maxFeeUsd, 80_000n)
+  const sepolia = configFromEnv({ VITE_CHAIN_ID: '11155111', VITE_VAULT: vault })
+  assert.equal(sepolia.maxFeeUsd, null)
+  assert.equal(sepolia.ethUsdFeed, null)
+  assert.throws(() => configFromEnv({ VITE_CHAIN_ID: '1', VITE_VAULT: vault, RELAYER_MAX_FEE_USD: '5 cents' }), /dollar amount/)
+  assert.throws(() => configFromEnv({ VITE_CHAIN_ID: '11155111', VITE_VAULT: vault, RELAYER_MAX_FEE_USD: '0.05' }), /RELAYER_ETH_USD_FEED/)
 })

@@ -137,6 +137,25 @@ export type Stats = Summary & {
      */
     verifierProposals: { address: string; name: string | null; activatesAt: number; closesAt: number; does: 'list' | 'unfreeze' }[]
   } | null
-  /** `gasPrice` is the network fee now and `maxFee` the most the relayer pays, both in wei. */
-  relayer: { address: string | null; enabled: boolean; signer: boolean; funded: boolean; affordable: boolean; balance: string; gasPrice: string; maxFee: string }
+  /**
+   * `gasPrice` is the network fee now and `maxFee` the most the relayer pays per gas, both in wei.
+   * `maxFeeUsd` caps what one sponsored redemption is expected to cost, in dollars (null: no dollar
+   * cap), `sponsorsUpTo` is how many names it covers now, `oneNameUsd` what one name costs now, and
+   * `ethUsd` the ETH price used, as of `ethUsdAt` (seconds).
+   */
+  relayer: {
+    address: string | null
+    enabled: boolean
+    signer: boolean
+    funded: boolean
+    affordable: boolean
+    balance: string
+    gasPrice: string
+    maxFee: string
+    maxFeeUsd: number | null
+    sponsorsUpTo: number
+    oneNameUsd: number | null
+    ethUsd: number | null
+    ethUsdAt: number | null
+  }
 }

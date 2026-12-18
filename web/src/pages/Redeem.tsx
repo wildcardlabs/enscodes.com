@@ -18,7 +18,7 @@ import { SITE_URL, X_HANDLE } from '@/lib/site'
 import { cn } from '@/lib/utils'
 import { celebrate } from '@/lib/celebrate'
 import { errorMessage } from '@/lib/util'
-import { type Claim, findCode, outcomeOf, redeem, redeemRelayed, RelayError, relayerAddress, type Redemption } from '@/lib/vault'
+import { type Claim, findCode, outcomeOf, redeem, redeemRelayed, RelayError, relayerInfo, type Redemption, type Relayer } from '@/lib/vault'
 import { sameAccount, useWallet } from '@/lib/wallet'
 
 /** The typed code on the ticket: typed characters, then X for the rest. */
@@ -253,12 +253,15 @@ function Spend({ loaded, onDone, onGone }: { loaded: Loaded; onDone: (s: Success
   const [stage, setStage] = useState<string | null>(null)
   const [choosing, setChoosing] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
-  // The site's relayer, when it can pay the network fee: then no wallet is needed at all.
-  const [relayer, setRelayer] = useState<Address | null>(null)
+  // The site's relayer, when it can pay the network fee: then no wallet is needed at all. It covers a
+  // redemption of up to so many names; with more, the fee is higher than it pays and a wallet is needed.
+  const [relay, setRelay] = useState<Relayer | null>(null)
+  const relayer: Address | null = relay && rows.length <= relay.sponsorsUpTo ? relay.address : null
+  const tooManyToCover = !!relay && rows.length > relay.sponsorsUpTo
 
   useEffect(() => {
     let live = true
-    void relayerAddress().then((a) => live && setRelayer(a))
+    void relayerInfo().then((r) => live && setRelay(r))
     return () => {
       live = false
     }
@@ -309,7 +312,7 @@ function Spend({ loaded, onDone, onGone }: { loaded: Loaded; onDone: (s: Success
       onDone({ items, spent, refunded: value - spent, hash })
     } catch (err) {
       // The relayer can't help right now (out of gas, network too busy): offer the wallet route.
-      if (err instanceof RelayError && err.stepAside) setRelayer(null)
+      if (err instanceof RelayError && err.stepAside) setRelay(null)
       setNotice(err instanceof RelayError && err.stepAside ? `${err.message} You can renew with a wallet instead.` : errorMessage(err))
     } finally {
       setStage(null)
@@ -413,6 +416,10 @@ function Spend({ loaded, onDone, onGone }: { loaded: Loaded; onDone: (s: Success
             <span>
               <span className="font-medium text-foreground">Nothing to pay.</span> We cover the fee.
             </span>
+          </p>
+        ) : tooManyToCover ? (
+          <p className="mt-4 text-[13px] leading-[18px] text-caption">
+            We cover the fee for up to {relay!.sponsorsUpTo === 1 ? 'one name' : `${relay!.sponsorsUpTo} names`} at once right now. For {rows.length}, you pay only the network fee.
           </p>
         ) : (
           <p className="mt-4 text-[13px] text-caption">A code can be used once. You pay only the network fee.</p>
