@@ -140,7 +140,7 @@ export type Stats = Summary & {
   /**
    * `gasPrice` is the network fee now and `maxFee` the most the relayer pays per gas, both in wei.
    * `maxFeeUsd` caps what one sponsored redemption is expected to cost, in dollars (null: no dollar
-   * cap), `sponsorsUpTo` is how many names it covers now, `oneNameUsd` what one name costs now, and
+   * cap), `oneNameUsd` what a typical one-name redemption costs now, and
    * `ethUsd` the ETH price used, as of `ethUsdAt` (seconds).
    */
   relayer: {
@@ -153,7 +153,6 @@ export type Stats = Summary & {
     gasPrice: string
     maxFee: string
     maxFeeUsd: number | null
-    sponsorsUpTo: number
     oneNameUsd: number | null
     ethUsd: number | null
     ethUsdAt: number | null

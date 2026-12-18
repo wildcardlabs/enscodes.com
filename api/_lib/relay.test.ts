@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { keccak256, parseGwei, recoverTransactionAddress, serializeTransaction, type Hex } from 'viem'
 import { generatePrivateKey, privateKeyToAccount, sign } from 'viem/accounts'
 import { solve, type Pricing } from 'ens-budget'
-import { configFromEnv, costMicroUsd, namesCovered, parseRedeem, RELAYED_SCHEMES, unspent, usablePrice, type EthPrice } from './relay.js'
+import { canSponsor, configFromEnv, costMicroUsd, parseRedeem, RELAYED_SCHEMES, unspent, usablePrice, type EthPrice } from './relay.js'
 import { kmsAccount, parseDerSignature } from './signer.js'
 
 const KEY = generatePrivateKey()
@@ -208,16 +208,12 @@ test('a fee is priced in millionths of a dollar', () => {
   assert.equal(costMicroUsd(0n, parseGwei('0.1'), PRICE), 0n)
 })
 
-test('the relayer covers as many names as fit under the dollar cap', () => {
+test('the relayer sponsors under the gwei ceiling, and with a dollar cap only with a price', () => {
   const cfg = { maxFeePerGas: parseGwei('3'), maxFeeUsd: 50_000n }
-  const fee = { perGas: parseGwei('0.1'), maxFeePerGas: parseGwei('0.12') }
-  // At 0.1 gwei one name is about $0.037, two about $0.048 and three about $0.060.
-  assert.equal(namesCovered(cfg, fee, PRICE), 2)
-  assert.equal(namesCovered(cfg, { perGas: parseGwei('0.01'), maxFeePerGas: parseGwei('0.012') }, PRICE), 5, 'cheap enough for the site\'s limit')
-  assert.equal(namesCovered(cfg, { perGas: parseGwei('1'), maxFeePerGas: parseGwei('1.2') }, PRICE), 0, 'not even one name')
-  assert.equal(namesCovered(cfg, fee, null), 0, 'no price, no sponsoring under a dollar cap')
-  assert.equal(namesCovered(cfg, { ...fee, maxFeePerGas: parseGwei('4') }, PRICE), 0, 'the gwei ceiling still applies')
-  assert.equal(namesCovered({ ...cfg, maxFeeUsd: null }, fee, null), 5, 'without a dollar cap only the gwei ceiling counts')
+  assert.equal(canSponsor(cfg, { maxFeePerGas: parseGwei('0.12') }, PRICE), true)
+  assert.equal(canSponsor(cfg, { maxFeePerGas: parseGwei('4') }, PRICE), false, 'over the gwei ceiling')
+  assert.equal(canSponsor(cfg, { maxFeePerGas: parseGwei('0.12') }, null), false, 'no price under a dollar cap')
+  assert.equal(canSponsor({ ...cfg, maxFeeUsd: null }, { maxFeePerGas: parseGwei('0.12') }, null), true, 'without a dollar cap only the gwei ceiling counts')
 })
 
 test('a price that is old, zero or negative is not used', () => {

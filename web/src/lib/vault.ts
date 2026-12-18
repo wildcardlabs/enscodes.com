@@ -527,26 +527,54 @@ export class RelayError extends Error {
   }
 }
 
-/** The site's relayer, and how many names one redemption may renew for it to pay the fee. */
-export type Relayer = { address: Address; sponsorsUpTo: number }
+/**
+ * The site's relayer and what it pays: `perGas` is the fee per gas now (wei) and `ethUsd` ETH's price.
+ * A redemption whose gas at that fee comes to more than `maxFeeUsd` dollars needs a wallet. Without
+ * a dollar cap (`maxFeeUsd` null, testnets) the relayer pays whenever it is on.
+ */
+export type Relayer = { address: Address; perGas: bigint; ethUsd: number | null; maxFeeUsd: number | null }
+
+/** The share of the relayer's cap the site offers up to, so a small rise in the fee before sending still fits. */
+const OFFER_SHARE = 0.9
 
 /**
- * The site's relayer, which pays the network fee so a code can be used without a wallet. It covers a
- * redemption of up to `sponsorsUpTo` names: with more names the fee is higher than it pays. Null when
- * relaying is off, out of gas, or the network is too busy for even one name.
+ * The site's relayer, which pays the network fee so a code can be used without a wallet. Null when
+ * relaying is off, out of gas, or the network is too busy.
  */
 export async function relayerInfo(): Promise<Relayer | null> {
   try {
     const res = await fetch('/api/redeem', { headers: { accept: 'application/json' } })
     if (!res.ok) return null
-    const info = (await res.json()) as { enabled?: boolean; chainId?: number; vault?: string; relayer?: string; schemes?: string[]; sponsorsUpTo?: number }
+    const info = (await res.json()) as { enabled?: boolean; chainId?: number; vault?: string; relayer?: string; schemes?: string[]; perGas?: string; ethUsd?: number | null; maxFeeUsd?: number | null }
     if (!info.enabled || info.chainId !== VAULT_DOMAIN.chainId || !info.relayer || !isAddress(info.relayer)) return null
     if (!info.vault || info.vault.toLowerCase() !== VAULT.toLowerCase()) return null
     // The relayer says which kinds of code it pays for. The site's codes are ECDSA codes.
     if (!info.schemes?.some((s) => isAddress(s) && isAddressEqual(s, ECDSA_SCHEME))) return null
-    // A relayer that doesn't say covers the site's whole limit, as before it could.
-    const upTo = typeof info.sponsorsUpTo === 'number' ? Math.min(Math.floor(info.sponsorsUpTo), MAX_NAMES) : MAX_NAMES
-    return upTo > 0 ? { address: getAddress(info.relayer), sponsorsUpTo: upTo } : null
+    const maxFeeUsd = typeof info.maxFeeUsd === 'number' ? info.maxFeeUsd : null
+    const ethUsd = typeof info.ethUsd === 'number' && info.ethUsd > 0 ? info.ethUsd : null
+    const perGas = typeof info.perGas === 'string' && /^\d+$/.test(info.perGas) ? BigInt(info.perGas) : null
+    // With a dollar cap, the site needs the fee and the price to tell whether a renewal fits.
+    if (maxFeeUsd !== null && (ethUsd === null || perGas === null)) return null
+    return { address: getAddress(info.relayer), perGas: perGas ?? 0n, ethUsd, maxFeeUsd }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * What this renewal would cost the relayer, in dollars, and whether it offers to pay. The code key
+ * signs the renewal for the relayer here in the browser, with no prompt, and the network estimates
+ * its gas exactly as the relayer will. It offers when that gas at the relayer's fee and ETH price
+ * comes to at most 90% of its cap: the relayer checks the same against the whole cap when it sends,
+ * so a small rise in the meantime still fits. Null when the renewal can't be estimated (it would fail).
+ */
+export async function relayedCost(relayer: Relayer, claim: Claim, renewals: RenewalItem[], maxAmount: bigint): Promise<{ usd: number; offered: boolean } | null> {
+  try {
+    const { message, sig } = await signRedeem(claim, renewals, maxAmount, relayer.address)
+    const gas = await publicClient.estimateContractGas({ account: relayer.address, address: VAULT, abi: vaultAbi, functionName: 'redeem', args: redeemArgs(claim, message, sig) })
+    if (relayer.maxFeeUsd === null || relayer.ethUsd === null) return { usd: 0, offered: true }
+    const usd = (Number(gas * relayer.perGas) / 1e18) * relayer.ethUsd
+    return { usd, offered: usd <= relayer.maxFeeUsd * OFFER_SHARE }
   } catch {
     return null
   }

@@ -18,7 +18,7 @@ import { SITE_URL, X_HANDLE } from '@/lib/site'
 import { cn } from '@/lib/utils'
 import { celebrate } from '@/lib/celebrate'
 import { errorMessage } from '@/lib/util'
-import { type Claim, findCode, outcomeOf, redeem, redeemRelayed, RelayError, relayerInfo, type Redemption, type Relayer } from '@/lib/vault'
+import { type Claim, findCode, outcomeOf, redeem, redeemRelayed, relayedCost, RelayError, relayerInfo, type Redemption, type Relayer } from '@/lib/vault'
 import { sameAccount, useWallet } from '@/lib/wallet'
 
 /** The typed code on the ticket: typed characters, then X for the rest. */
@@ -253,11 +253,10 @@ function Spend({ loaded, onDone, onGone }: { loaded: Loaded; onDone: (s: Success
   const [stage, setStage] = useState<string | null>(null)
   const [choosing, setChoosing] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
-  // The site's relayer, when it can pay the network fee: then no wallet is needed at all. It covers a
-  // redemption of up to so many names; with more, the fee is higher than it pays and a wallet is needed.
+  // The site's relayer, when it can pay the network fee: then no wallet is needed at all.
   const [relay, setRelay] = useState<Relayer | null>(null)
-  const relayer: Address | null = relay && rows.length <= relay.sponsorsUpTo ? relay.address : null
-  const tooManyToCover = !!relay && rows.length > relay.sponsorsUpTo
+  // What this renewal would cost the relayer, for the renewal it was worked out for.
+  const [cost, setCost] = useState<{ key: string; usd: number; offered: boolean } | null>(null)
 
   useEffect(() => {
     let live = true
@@ -296,6 +295,32 @@ function Spend({ loaded, onDone, onGone }: { loaded: Loaded; onDone: (s: Success
   const spent = ready ? quotes.reduce<bigint>((sum, q) => sum + q!.amount, 0n) : null
   const loading = rows.some((r) => states[r.id]?.status === 'loading')
 
+  // The renewal as it would be sent: names on the same renewal contract next to each other (the vault
+  // makes one call per contract), and the most it may spend.
+  const items = ready ? quotes.map((q) => ({ renewer: q!.renewer, label: q!.label, duration: q!.duration, amount: q!.amount })) : null
+  const ordered = items && [...items].sort((a, b) => a.renewer.toLowerCase().localeCompare(b.renewer.toLowerCase()))
+  const renewals = ordered?.map(({ renewer, label, duration }) => ({ renewer, label, duration })) ?? null
+  const plan = renewals && spent !== null && relay ? `${relay.address}|${spent}|${renewals.map((r) => `${r.renewer}:${r.label}:${r.duration}`).join(',')}` : null
+  const priced = cost !== null && cost.key === plan
+  // The relayer pays only for a renewal priced under its cap; until then, or above it, a wallet pays.
+  const relayer: Address | null = relay && priced && cost.offered ? relay.address : null
+  const pricing = !!plan && !priced
+
+  // Price the renewal the way the relayer will, a moment after the names and amounts settle.
+  useEffect(() => {
+    if (!plan || !relay || !renewals || spent === null) return
+    let live = true
+    const timer = setTimeout(() => {
+      void relayedCost(relay, loaded.claim, renewals, spent).then((c) => live && setCost({ key: plan, usd: c?.usd ?? 0, offered: c?.offered ?? false }))
+    }, 300)
+    return () => {
+      live = false
+      clearTimeout(timer)
+    }
+    // `plan` names everything the price depends on.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [plan])
+
   async function renew() {
     if ((!relayer && !connected) || !ready || spent === null) return
     setNotice(null)
@@ -304,12 +329,8 @@ function Spend({ loaded, onDone, onGone }: { loaded: Loaded; onDone: (s: Success
       if (!relayer && connected) await sameAccount(connected)
       const fresh = await findCode(loaded.code)
       if (!fresh || fresh.used) return onGone()
-      const items = quotes.map((q) => ({ renewer: q!.renewer, label: q!.label, duration: q!.duration, amount: q!.amount }))
-      // The vault makes one call per renewal contract, so names on the same one go together.
-      const ordered = [...items].sort((a, b) => a.renewer.toLowerCase().localeCompare(b.renewer.toLowerCase()))
-      const renewals = ordered.map(({ renewer, label, duration }) => ({ renewer, label, duration }))
-      const hash = relayer ? await redeemRelayed(relayer, fresh, renewals, spent, setStage) : await redeem(connected!.client, connected!.address, fresh, renewals, spent, setStage)
-      onDone({ items, spent, refunded: value - spent, hash })
+      const hash = relayer ? await redeemRelayed(relayer, fresh, renewals!, spent, setStage) : await redeem(connected!.client, connected!.address, fresh, renewals!, spent, setStage)
+      onDone({ items: items!, spent, refunded: value - spent, hash })
     } catch (err) {
       // The relayer can't help right now (out of gas, network too busy): offer the wallet route.
       if (err instanceof RelayError && err.stepAside) setRelay(null)
@@ -326,6 +347,7 @@ function Spend({ loaded, onDone, onGone }: { loaded: Loaded; onDone: (s: Success
     if (duplicate.some(Boolean)) return { label: 'Remove the repeated name' }
     if (rows.some((r) => states[r.id]?.status === 'error')) return { label: rows.length > 1 ? 'Fix the name that can’t be renewed' : 'Can’t renew this name' }
     if (!ready) return { label: 'Getting prices…', busy: loading }
+    if (pricing && !connected) return { label: 'Checking the network fee…', busy: true }
     if (!relayer && !connected) return walletStep(wallets, setChoosing, setNotice)
     return { label: rows.length > 1 ? `Renew ${rows.length} names` : `Renew ${quotes[0]!.label}.eth`, action: () => void renew() }
   })()
@@ -417,9 +439,9 @@ function Spend({ loaded, onDone, onGone }: { loaded: Loaded; onDone: (s: Success
               <span className="font-medium text-foreground">Nothing to pay.</span> We cover the fee.
             </span>
           </p>
-        ) : tooManyToCover ? (
+        ) : relay && priced && !cost.offered && cost.usd > 0 ? (
           <p className="mt-4 text-[13px] leading-[18px] text-caption">
-            We cover the fee for up to {relay!.sponsorsUpTo === 1 ? 'one name' : `${relay!.sponsorsUpTo} names`} at once right now. For {rows.length}, you pay only the network fee.
+            The network fee for this renewal is about ${cost.usd.toFixed(2)} right now, more than we cover. You pay only the network fee.
           </p>
         ) : (
           <p className="mt-4 text-[13px] text-caption">A code can be used once. You pay only the network fee.</p>
