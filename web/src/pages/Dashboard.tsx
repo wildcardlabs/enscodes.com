@@ -768,7 +768,10 @@ function Operations({ stats, refresh }: { stats: Stats; refresh: () => Promise<v
   const balance = BigInt(relayer.balance)
   const gas = BigInt(relayed.gas)
   const each = relayed.count ? gas / BigInt(relayed.count) : 0n
-  const why = !relayer.address ? 'Not set up' : !relayer.signer ? 'Can’t sign' : !relayer.funded ? 'Out of gas' : !relayer.affordable ? 'Network fee too high' : 'Off'
+  const priced = relayer.maxFeeUsd !== null
+  const why = !relayer.address ? 'Not set up' : !relayer.signer ? 'Can’t sign' : !relayer.funded ? 'Out of gas' : priced && relayer.ethUsd === null ? 'No ETH price' : !relayer.affordable ? 'Network fee too high' : 'Off'
+  // Fees under a dollar keep their third decimal: one name costs a few cents.
+  const dollars = (n: number) => `$${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: n < 1 ? 3 : 2 })}`
   const address = (a: string) =>
     EXPLORER_URL ? (
       <a href={`${EXPLORER_URL}/address/${a}`} target="_blank" rel="noreferrer" className="t-code text-[13px] hover:text-app-blue" title={a}>
@@ -821,7 +824,14 @@ function Operations({ stats, refresh }: { stats: Stats; refresh: () => Promise<v
               ['Fee per redemption', relayed.count ? fmtEth(each) : '–'],
               ['Redemptions left', each > 0n ? `About ${fmtCount(Number(balance / each))}` : '–'],
               ['Network fee now', `${fmtGwei(BigInt(relayer.gasPrice))} gwei`],
-              ['Stops sponsoring above', `${fmtGwei(BigInt(relayer.maxFee))} gwei`],
+              ...(priced
+                ? ([
+                    ['Covers up to', `${dollars(relayer.maxFeeUsd!)} a redemption`],
+                    ['One name now', relayer.oneNameUsd !== null ? `About ${dollars(relayer.oneNameUsd)}` : '–'],
+                    ['Names covered now', relayer.sponsorsUpTo ? `Up to ${relayer.sponsorsUpTo}` : 'None'],
+                    ['ETH price', relayer.ethUsd !== null ? `${dollars(relayer.ethUsd)} · Chainlink, ${fmtAgo(relayer.ethUsdAt!, stats.asOf)}` : 'Unavailable'],
+                  ] as [string, string][])
+                : ([['Stops sponsoring above', `${fmtGwei(BigInt(relayer.maxFee))} gwei`]] as [string, string][])),
             ]}
           />
           <SplitBar

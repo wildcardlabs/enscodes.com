@@ -3,7 +3,7 @@ import type { PrivateKeyAccount } from 'viem/accounts'
 import { vaultAbi } from './abi'
 import { format, keyForSecret, parse } from './code'
 import { indexedAll, indexedBlock, indexedTxsAt } from '../../../api/_lib/subgraphShared'
-import { chain, LOG_RANGE, publicClient, SUBGRAPH_URL, USDC, VAULT, VAULT_DEPLOY_BLOCK, VAULT_DOMAIN } from './config'
+import { chain, LOG_RANGE, MAX_NAMES, publicClient, SUBGRAPH_URL, USDC, VAULT, VAULT_DEPLOY_BLOCK, VAULT_DOMAIN } from './config'
 import { ECDSA_SCHEME, ecdsaKeyHash, ecdsaRoot, merkleProof, merkleRoot } from './merkle'
 import { ensureChainFor } from './wallet'
 
@@ -527,20 +527,26 @@ export class RelayError extends Error {
   }
 }
 
+/** The site's relayer, and how many names one redemption may renew for it to pay the fee. */
+export type Relayer = { address: Address; sponsorsUpTo: number }
+
 /**
- * The address of the site's relayer, which pays the network fee so a code can be used without a
- * wallet. Null when relaying is off, out of gas, or the network is too busy for it.
+ * The site's relayer, which pays the network fee so a code can be used without a wallet. It covers a
+ * redemption of up to `sponsorsUpTo` names: with more names the fee is higher than it pays. Null when
+ * relaying is off, out of gas, or the network is too busy for even one name.
  */
-export async function relayerAddress(): Promise<Address | null> {
+export async function relayerInfo(): Promise<Relayer | null> {
   try {
     const res = await fetch('/api/redeem', { headers: { accept: 'application/json' } })
     if (!res.ok) return null
-    const info = (await res.json()) as { enabled?: boolean; chainId?: number; vault?: string; relayer?: string; schemes?: string[] }
+    const info = (await res.json()) as { enabled?: boolean; chainId?: number; vault?: string; relayer?: string; schemes?: string[]; sponsorsUpTo?: number }
     if (!info.enabled || info.chainId !== VAULT_DOMAIN.chainId || !info.relayer || !isAddress(info.relayer)) return null
     if (!info.vault || info.vault.toLowerCase() !== VAULT.toLowerCase()) return null
     // The relayer says which kinds of code it pays for. The site's codes are ECDSA codes.
     if (!info.schemes?.some((s) => isAddress(s) && isAddressEqual(s, ECDSA_SCHEME))) return null
-    return getAddress(info.relayer)
+    // A relayer that doesn't say covers the site's whole limit, as before it could.
+    const upTo = typeof info.sponsorsUpTo === 'number' ? Math.min(Math.floor(info.sponsorsUpTo), MAX_NAMES) : MAX_NAMES
+    return upTo > 0 ? { address: getAddress(info.relayer), sponsorsUpTo: upTo } : null
   } catch {
     return null
   }
