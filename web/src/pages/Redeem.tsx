@@ -439,10 +439,6 @@ function Spend({ loaded, onDone, onGone }: { loaded: Loaded; onDone: (s: Success
               <span className="font-medium text-foreground">Nothing to pay.</span> We cover the fee.
             </span>
           </p>
-        ) : relay && priced && !cost.offered && cost.usd > 0 ? (
-          <p className="mt-4 text-[13px] leading-[18px] text-caption">
-            The network fee for this renewal is about ${cost.usd.toFixed(2)} right now, more than we cover. You pay only the network fee.
-          </p>
         ) : (
           <p className="mt-4 text-[13px] text-caption">A code can be used once. You pay only the network fee.</p>
         )}
