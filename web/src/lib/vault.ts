@@ -3,7 +3,7 @@ import type { PrivateKeyAccount } from 'viem/accounts'
 import { vaultAbi } from './abi'
 import { format, keyForSecret, parse } from './code'
 import { indexedAll, indexedBlock, indexedTxsAt } from '../../../api/_lib/subgraphShared'
-import { chain, LOG_RANGE, MAX_NAMES, publicClient, SUBGRAPH_URL, USDC, VAULT, VAULT_DEPLOY_BLOCK, VAULT_DOMAIN } from './config'
+import { chain, HISTORY_RANGE, historyClient, LOG_RANGE, MAX_NAMES, publicClient, SUBGRAPH_URL, USDC, VAULT, VAULT_DEPLOY_BLOCK, VAULT_DOMAIN } from './config'
 import { ECDSA_SCHEME, ecdsaKeyHash, ecdsaRoot, merkleProof, merkleRoot } from './merkle'
 import { ensureChainFor } from './wallet'
 
@@ -650,33 +650,51 @@ let head: { at: number; block: Promise<bigint> } | null = null
 /** The newest block one of our own transactions confirmed in: history is never read short of it. */
 let floor = 0n
 function latestBlock(): Promise<bigint> {
-  if (!head || Date.now() - head.at > 5_000) head = { at: Date.now(), block: freshHead() }
+  if (!head || Date.now() - head.at > 5_000) head = { at: Date.now(), block: freshHead(publicClient, floor) }
   return head.block
 }
-/** The latest block, waiting a few seconds for the provider to catch up with `floor` if it is behind. */
-async function freshHead(): Promise<bigint> {
+/** A provider's latest block, waiting a few seconds for it to catch up with `atLeast` if it is behind. */
+async function freshHead(client: typeof publicClient, atLeast: bigint): Promise<bigint> {
   for (let tries = 0; ; tries++) {
-    const latest = await publicClient.getBlockNumber({ cacheTime: 0 })
-    if (latest >= floor || tries >= 12) return latest
+    const latest = await client.getBlockNumber({ cacheTime: 0 })
+    if (latest >= atLeast || tries >= 12) return latest
     await new Promise((r) => setTimeout(r, 500))
   }
 }
 
+/** Reads one window of history from the chain, through the given client. */
+type ReadChain<T> = (client: typeof publicClient, fromBlock: bigint, toBlock: bigint) => Promise<T[]>
+
 /**
- * Read history from `fromBlock` to now in windows of at most LOG_RANGE blocks, a few at a time, and
- * return everything oldest first. One request over the whole range would be refused once the vault
- * is older than the provider's cap.
+ * Read history from `fromBlock` to now from the chain, oldest first. More than one LOG_RANGE of it
+ * comes from the backup RPCs, which allow wider requests; if they can't answer, from the usual ones.
  */
-async function paged<T>(fromBlock: bigint, read: (fromBlock: bigint, toBlock: bigint) => Promise<T[]>): Promise<T[]> {
+async function paged<T>(fromBlock: bigint, read: ReadChain<T>): Promise<T[]> {
   const latest = await latestBlock()
+  if (historyClient && latest - fromBlock >= LOG_RANGE) {
+    try {
+      if ((await freshHead(historyClient, latest)) < latest) throw new Error('The backup RPC is behind the chain')
+      return await windowed(historyClient, HISTORY_RANGE, fromBlock, latest, read)
+    } catch (err) {
+      console.warn('Reading history in smaller requests:', err)
+    }
+  }
+  return windowed(publicClient, LOG_RANGE, fromBlock, latest, read)
+}
+
+/**
+ * Read a range in windows of at most `range` blocks, a few at a time, and return everything oldest
+ * first. One request over the whole range would be refused once it is wider than the provider's cap.
+ */
+async function windowed<T>(client: typeof publicClient, range: bigint, fromBlock: bigint, latest: bigint, read: ReadChain<T>): Promise<T[]> {
   const windows: [bigint, bigint][] = []
-  for (let from = fromBlock; from <= latest; from += LOG_RANGE) windows.push([from, from + LOG_RANGE - 1n < latest ? from + LOG_RANGE - 1n : latest])
+  for (let from = fromBlock; from <= latest; from += range) windows.push([from, from + range - 1n < latest ? from + range - 1n : latest])
   const pages: T[][] = new Array(windows.length)
   let next = 0
   const worker = async () => {
     while (next < windows.length) {
       const i = next++
-      pages[i] = await read(...windows[i])
+      pages[i] = await read(client, ...windows[i])
     }
   }
   await Promise.all(Array.from({ length: Math.min(6, windows.length) }, worker))
@@ -691,7 +709,7 @@ async function paged<T>(fromBlock: bigint, read: (fromBlock: bigint, toBlock: bi
 async function history<T>(
   fromBlock: bigint,
   indexed: (url: string, at: bigint) => Promise<T[]>,
-  onChain: (fromBlock: bigint, toBlock: bigint) => Promise<T[]>,
+  onChain: ReadChain<T>,
 ): Promise<T[]> {
   if (SUBGRAPH_URL) {
     try {
@@ -742,8 +760,8 @@ export async function purchasesBy(buyer: Address, fromBlock: bigint): Promise<Pu
       (await indexedAll<Row>(url, 'Purchase', 'purchases', 'batch root amount count tx block logIndex', { buyer: buyer.toLowerCase(), block_gte: fromBlock.toString() }, at)).map(
         (r) => ({ id: r.batch, root: r.root, amount: BigInt(r.amount), count: Number(r.count), tx: r.tx, block: BigInt(r.block), logIndex: Number(r.logIndex) }),
       ),
-    async (from, to) =>
-      (await publicClient.getContractEvents({ address: VAULT, abi: vaultAbi, eventName: 'Created', args: { buyer }, fromBlock: from, toBlock: to })).map((l) => ({
+    async (client, from, to) =>
+      (await client.getContractEvents({ address: VAULT, abi: vaultAbi, eventName: 'Created', args: { buyer }, fromBlock: from, toBlock: to })).map((l) => ({
         id: l.args.id!,
         root: l.args.root!,
         amount: l.args.amount!,
@@ -793,8 +811,8 @@ export async function cancelledBits(buyer: Address, fromBlock: bigint): Promise<
       (await indexedAll<{ id: string; batch: Hex; mask: string }>(url, 'Cancellation', 'cancellations', 'batch mask', { buyer: buyer.toLowerCase(), block_gte: fromBlock.toString() }, at)).map(
         (r) => ({ id: r.batch, mask: BigInt(r.mask) }),
       ),
-    async (from, to) =>
-      (await publicClient.getContractEvents({ address: VAULT, abi: vaultAbi, eventName: 'Cancelled', args: { buyer }, fromBlock: from, toBlock: to })).map((l) => ({
+    async (client, from, to) =>
+      (await client.getContractEvents({ address: VAULT, abi: vaultAbi, eventName: 'Cancelled', args: { buyer }, fromBlock: from, toBlock: to })).map((l) => ({
         id: l.args.id!,
         mask: l.args.mask!,
       })),
@@ -860,8 +878,8 @@ export async function redemptionsOf(ids: Hex[], fromBlock: bigint): Promise<Rede
               logIndex: Number(r.logIndex),
               at: BigInt(r.timestamp),
             })),
-          async (from, to) =>
-            (await publicClient.getContractEvents({ address: VAULT, abi: vaultAbi, eventName: 'Redeemed', args: { id: chunk }, fromBlock: from, toBlock: to })).map((l) => ({
+          async (client, from, to) =>
+            (await client.getContractEvents({ address: VAULT, abi: vaultAbi, eventName: 'Redeemed', args: { id: chunk }, fromBlock: from, toBlock: to })).map((l) => ({
               id: l.args.id!,
               index: Number(l.args.index!),
               keyHash: l.args.keyHash!,
@@ -894,8 +912,8 @@ export async function outcomeOf(claim: Claim): Promise<{ kind: 'redeemed'; redem
       (await indexedAll<{ id: string; mask: string }>(url, 'Cancellation', 'cancellations', 'mask', { batch: claim.id.toLowerCase(), block_gte: claim.block.toString() }, at)).map((r) =>
         BigInt(r.mask),
       ),
-    async (from, to) =>
-      (await publicClient.getContractEvents({ address: VAULT, abi: vaultAbi, eventName: 'Cancelled', args: { id: claim.id }, fromBlock: from, toBlock: to })).map((l) => l.args.mask!),
+    async (client, from, to) =>
+      (await client.getContractEvents({ address: VAULT, abi: vaultAbi, eventName: 'Cancelled', args: { id: claim.id }, fromBlock: from, toBlock: to })).map((l) => l.args.mask!),
   ).catch(() => [])
   return masks.some((mask) => (mask >> BigInt(claim.index)) % 2n === 1n) ? { kind: 'cancelled' } : null
 }

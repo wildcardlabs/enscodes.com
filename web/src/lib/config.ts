@@ -87,11 +87,14 @@ export const EXPLORER_URL: string | undefined = env.VITE_EXPLORER_URL || EXPLORE
  * Reads made in the same moment travel as one request (Multicall3), e.g. the state of every purchase
  * on My codes. A request an RPC can't answer goes to the next one; a contract's refusal is an answer.
  */
-export const publicClient = createPublicClient({
-  chain,
-  transport: fallback(chain.rpcUrls.default.http.map((url) => http(url, { timeout: 8_000 }))),
-  batch: { multicall: true },
-})
+const clientOver = (urls: readonly string[]) =>
+  createPublicClient({ chain, transport: fallback(urls.map((url) => http(url, { timeout: 8_000 }))), batch: { multicall: true } })
+export const publicClient = clientOver(chain.rpcUrls.default.http)
+
+/** The most blocks one history request may cover on the backup RPCs. */
+export const HISTORY_RANGE = 10_000n
+/** For long stretches of history: the backup RPCs, where they allow wider requests than VITE_RPC_URL does. */
+export const historyClient = RPC_URLS.length > 1 && LOG_RANGE < HISTORY_RANGE ? clientOver(RPC_URLS.slice(1)) : null
 
 export const VAULT_DOMAIN = {
   name: 'ENS Claim Code',
