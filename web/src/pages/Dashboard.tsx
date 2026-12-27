@@ -111,10 +111,16 @@ export default function Dashboard() {
       setSession(await signIn(connected.client, connected.address))
     } catch (err) {
       const e = err as { code?: number; shortMessage?: string }
-      setError(e.code === 4001 ? 'You cancelled the request in your wallet.' : (e.shortMessage ?? 'Could not sign in.'))
+      // A WalletConnect session keeps the permissions it was made with, so one without signing needs replacing.
+      if (e.code === 4200) disconnect()
+      setError(e.code === 4200 ? 'This connection can’t sign messages. Connect your wallet again.' : e.code === 4001 ? 'You cancelled the request in your wallet.' : (e.shortMessage ?? 'Could not sign in.'))
       setState('idle')
     }
   }
+  // A wallet that has just connected starts without the last one's error.
+  useEffect(() => {
+    if (connected) setError(null)
+  }, [connected])
   const leave = () => {
     signOut()
     setSession(null)
