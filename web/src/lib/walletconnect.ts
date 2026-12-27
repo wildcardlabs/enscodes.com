@@ -5,7 +5,8 @@ import { chain, publicClient, SITE_HOST, WALLETCONNECT_PROJECT_ID } from './conf
 
 /**
  * WalletConnect without a kit: the bare protocol client, and our own screens around it. The wallet
- * is only asked to pay (send transactions, sign a USDC permit), so the session asks for little.
+ * is only asked to pay (send transactions, sign a USDC permit) and to sign in to the dashboard, so
+ * the session asks for little.
  *
  * The client is a large download, so it is loaded only when someone picks WalletConnect, or when the
  * last visit ended connected through it.
@@ -13,7 +14,7 @@ import { chain, publicClient, SITE_HOST, WALLETCONNECT_PROJECT_ID } from './conf
 
 const CAIP = `eip155:${chain.id}`
 /** What the wallet itself is asked to do. Everything else is answered here or by our own node. */
-const WALLET_METHODS = ['eth_sendTransaction', 'eth_signTypedData_v4', 'wallet_sendCalls']
+const WALLET_METHODS = ['eth_sendTransaction', 'eth_signTypedData_v4', 'personal_sign', 'wallet_sendCalls']
 /**
  * Asked of the wallet too, but answered without the person: what it can do (send calls as one
  * batch, say) and how a batch is going. The wallet app is never brought forward for these.
@@ -161,7 +162,8 @@ function sessionOf(p: UniversalProvider): Session | null {
         return p.client.request({ topic: session.topic, chainId: CAIP, request: { method, params: params as unknown[] } })
       if (method.startsWith('wallet_') && !WALLET_METHODS.includes(method)) throw Object.assign(new Error(`${method} isn't available over WalletConnect.`), { code: 4200 })
       if (WALLET_METHODS.includes(method)) {
-        if (method === 'wallet_sendCalls' && !approved(session, method)) throw Object.assign(new Error(`${method} isn't available in this wallet.`), { code: 4200 })
+        // The client refuses what the session doesn't list; say so in a way callers can recognise.
+        if ((method === 'wallet_sendCalls' || method === 'personal_sign') && !approved(session, method)) throw Object.assign(new Error(`${method} isn't available in this wallet.`), { code: 4200 })
         const pending = p.client.request({ topic: session.topic, chainId: CAIP, request: { method, params: params as unknown[] } })
         openWallet(p, pending)
         return pending
