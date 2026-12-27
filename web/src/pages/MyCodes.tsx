@@ -151,13 +151,12 @@ export default function MyCodes({ go }: { go: Go }) {
     setSelected(new Set())
     if (!connected) return
     try {
-      const purchases = await purchasesBy(connected.address, VAULT_DEPLOY_BLOCK)
+      const [purchases, cancelled] = await Promise.all([purchasesBy(connected.address, VAULT_DEPLOY_BLOCK), cancelledBits(connected.address, VAULT_DEPLOY_BLOCK)])
       const ids = purchases.map((p) => p.id)
-      const [used, cancelled, redemptions, times] = await Promise.all([
+      const [used, redemptions, times] = await Promise.all([
         usedBits(ids),
-        cancelledBits(connected.address, VAULT_DEPLOY_BLOCK),
         redemptionsOf(ids, VAULT_DEPLOY_BLOCK),
-        blockTimes(purchases.map((p) => p.block)),
+        blockTimes(purchases.filter((p) => p.at === null).map((p) => p.block)),
       ])
       const redeemed = new Map(redemptions.map((r) => [`${r.id}:${r.index}`, r]))
       const bit = (bits: bigint | undefined, index: number) => ((bits ?? 0n) >> BigInt(index)) % 2n === 1n
@@ -173,7 +172,7 @@ export default function MyCodes({ go }: { go: Go }) {
             block: p.block,
             amount: p.amount,
             tx: p.tx,
-            bought: times.get(p.block) ?? null,
+            bought: p.at ?? times.get(p.block) ?? null,
             order: list.length + 1,
             // The vault's used bit is the truth; the events say which kind of used.
             state: redemption ? 'redeemed' : bit(cancelled.get(p.id), index) ? 'cancelled' : bit(used.get(p.id), index) ? 'redeemed' : 'unused',

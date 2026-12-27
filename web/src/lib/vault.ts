@@ -662,6 +662,19 @@ async function freshHead(client: typeof publicClient, atLeast: bigint): Promise<
   }
 }
 
+/** The newest block the subgraph has reached, or that it can't answer: shared by the history reads made within a few seconds. */
+let reached: { at: number; block: Promise<bigint> } | null = null
+function subgraphBlock(url: string): Promise<bigint> {
+  if (!reached || Date.now() - reached.at > 5_000) {
+    // Counted from the answer, so reads that follow a slow failure don't each wait for another.
+    const asked = { at: Infinity, block: indexedBlock(url) }
+    const answered = () => void (asked.at = Date.now())
+    asked.block.then(answered, answered)
+    reached = asked
+  }
+  return reached.block
+}
+
 /** Reads one window of history from the chain, through the given client. */
 type ReadChain<T> = (client: typeof publicClient, fromBlock: bigint, toBlock: bigint) => Promise<T[]>
 
@@ -713,9 +726,14 @@ async function history<T>(
 ): Promise<T[]> {
   if (SUBGRAPH_URL) {
     try {
-      const at = await indexedBlock(SUBGRAPH_URL)
-      if (!(await subgraphFits(SUBGRAPH_URL, at))) throw new Error('The subgraph indexes a different vault')
-      const [old, recent] = await Promise.all([indexed(SUBGRAPH_URL, at), paged(at + 1n > fromBlock ? at + 1n : fromBlock, onChain)])
+      latestBlock().catch(() => {}) // Asked now so `paged` needn't wait for it; a failure shows up there.
+      const at = await subgraphBlock(SUBGRAPH_URL)
+      const [ours, old, recent] = await Promise.all([
+        subgraphFits(SUBGRAPH_URL, at),
+        indexed(SUBGRAPH_URL, at),
+        paged(at + 1n > fromBlock ? at + 1n : fromBlock, onChain),
+      ])
+      if (!ours) throw new Error('The subgraph indexes a different vault')
       return [...old, ...recent]
     } catch (err) {
       console.warn('Reading history from the chain instead of the subgraph:', err)
@@ -748,17 +766,17 @@ function subgraphFits(url: string, at: bigint): Promise<boolean> {
 const chainOrder = (a: { block: bigint; logIndex: number }, b: { block: bigint; logIndex: number }) =>
   a.block === b.block ? a.logIndex - b.logIndex : a.block < b.block ? -1 : 1
 
-/** One purchase, from its Created event. */
-export type Purchase = { id: Hex; root: Hex; amount: bigint; count: number; tx: Hex; block: bigint }
+/** One purchase, from its Created event. `at` is its block's time in seconds, or null where only the chain has it. */
+export type Purchase = { id: Hex; root: Hex; amount: bigint; count: number; tx: Hex; block: bigint; at: bigint | null }
 
 /** The purchases this wallet made, oldest first. Its codes are numbered in this order. */
 export async function purchasesBy(buyer: Address, fromBlock: bigint): Promise<Purchase[]> {
-  type Row = { id: string; batch: Hex; root: Hex; amount: string; count: string; tx: Hex; block: string; logIndex: string }
-  const found = await history(
+  type Row = { id: string; batch: Hex; root: Hex; amount: string; count: string; tx: Hex; block: string; logIndex: string; timestamp: string }
+  const found = await history<Purchase & { logIndex: number }>(
     fromBlock,
     async (url, at) =>
-      (await indexedAll<Row>(url, 'Purchase', 'purchases', 'batch root amount count tx block logIndex', { buyer: buyer.toLowerCase(), block_gte: fromBlock.toString() }, at)).map(
-        (r) => ({ id: r.batch, root: r.root, amount: BigInt(r.amount), count: Number(r.count), tx: r.tx, block: BigInt(r.block), logIndex: Number(r.logIndex) }),
+      (await indexedAll<Row>(url, 'Purchase', 'purchases', 'batch root amount count tx block logIndex timestamp', { buyer: buyer.toLowerCase(), block_gte: fromBlock.toString() }, at)).map(
+        (r) => ({ id: r.batch, root: r.root, amount: BigInt(r.amount), count: Number(r.count), tx: r.tx, block: BigInt(r.block), logIndex: Number(r.logIndex), at: BigInt(r.timestamp) }),
       ),
     async (client, from, to) =>
       (await client.getContractEvents({ address: VAULT, abi: vaultAbi, eventName: 'Created', args: { buyer }, fromBlock: from, toBlock: to })).map((l) => ({
@@ -769,6 +787,7 @@ export async function purchasesBy(buyer: Address, fromBlock: bigint): Promise<Pu
         tx: l.transactionHash!,
         block: l.blockNumber!,
         logIndex: l.logIndex!,
+        at: null,
       })),
   )
   return found.sort(chainOrder).map(({ logIndex: _, ...p }) => p)
