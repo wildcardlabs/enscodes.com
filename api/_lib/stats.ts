@@ -299,12 +299,20 @@ async function fromSubgraph(client: Client, url: string, relayer: Address | null
 
 const VERIFIER_CHANGE = { VerifierAdded: 'added', VerifierCancelled: 'cancelled', VerifierRemoved: 'removed', VerifierFrozen: 'frozen', VerifierUnfrozen: 'unfrozen' } as const
 
+/** The most blocks asked for in one request when there is a long stretch of history to read. */
+const WIDE_RANGE = 10_000n
+
 /** The vault's events between two blocks from the chain's logs, oldest first, each with its time and (for a redemption) who sent it. */
 async function readChain(client: Client, cfg: StatsConfig, from: bigint, to: bigint): Promise<VaultEvent[]> {
   if (from > to) return []
-  const windows: [bigint, bigint][] = []
-  for (let a = from; a <= to; a += cfg.logRange) windows.push([a, a + cfg.logRange - 1n < to ? a + cfg.logRange - 1n : to])
-  const logs = (await pooled(windows, 6, ([fromBlock, toBlock]) => client.getLogs({ address: cfg.vault, events, fromBlock, toBlock, strict: true }))).flat()
+  const scan = async (range: bigint) => {
+    const windows: [bigint, bigint][] = []
+    for (let a = from; a <= to; a += range) windows.push([a, a + range - 1n < to ? a + range - 1n : to])
+    return (await pooled(windows, 6, ([fromBlock, toBlock]) => client.getLogs({ address: cfg.vault, events, fromBlock, toBlock, strict: true }))).flat()
+  }
+  // Some of the RPCs allow wider requests than logRange, and one that doesn't passes the request on.
+  const wide = to - from >= cfg.logRange && cfg.logRange < WIDE_RANGE
+  const logs = wide ? await scan(WIDE_RANGE).catch(() => scan(cfg.logRange)) : await scan(cfg.logRange)
 
   // Most nodes put the block's time on each log. For those that don't, ask for the block.
   const times = new Map<bigint, number>()
