@@ -56,7 +56,8 @@ export type RelayConfig = {
 export const RELAYED_SCHEMES: Address[] = [zeroAddress]
 
 const DEFAULT_RPCS: Record<number, string[]> = {
-  1: ['https://ethereum-rpc.publicnode.com', 'https://eth.merkle.io'],
+  // reth.rs goes first: publicnode refuses older events, which the dashboard reads.
+  1: ['https://ethereum.reth.rs/rpc', 'https://ethereum-rpc.publicnode.com', 'https://eth.merkle.io'],
   // publicnode's Sepolia node answers null for older receipts, so it goes last.
   11155111: ['https://sepolia.gateway.tenderly.co', 'https://1rpc.io/sepolia', 'https://ethereum-sepolia-rpc.publicnode.com'],
   31337: ['http://127.0.0.1:8545'],

@@ -1,5 +1,5 @@
 import { addresses, type Renewers } from 'ens-budget'
-import { type Address, type Chain, createPublicClient, defineChain, http } from 'viem'
+import { type Address, type Chain, createPublicClient, defineChain, fallback, http } from 'viem'
 import { mainnet, sepolia } from 'viem/chains'
 
 const env = import.meta.env
@@ -7,6 +7,17 @@ const env = import.meta.env
 /** 1 = mainnet, 11155111 = Sepolia, 31337 = local anvil fork of mainnet. */
 export const CHAIN_ID = Number(env.VITE_CHAIN_ID ?? 31337)
 const RPC_URL: string | undefined = env.VITE_RPC_URL || undefined
+
+/**
+ * Keyless public RPCs, by chain, tried after every configured one. One belongs here only if it
+ * serves the vault's whole event history to browsers; most public RPCs refuse older events.
+ */
+const PUBLIC_RPCS: Record<number, string[]> = { 1: ['https://ethereum.reth.rs/rpc'] }
+
+/** The site's RPCs in the order they are tried: VITE_RPC_URL, then VITE_RPC_BACKUP_URLS, then public ones. */
+const RPC_URLS = RPC_URL
+  ? [...new Set([RPC_URL, ...(env.VITE_RPC_BACKUP_URLS ?? '').split(',').map((url: string) => url.trim()).filter(Boolean), ...(PUBLIC_RPCS[CHAIN_ID] ?? [])])]
+  : []
 
 const anvilFork = defineChain({
   id: 31337,
@@ -18,7 +29,7 @@ const anvilFork = defineChain({
 })
 
 const base: Chain = CHAIN_ID === 1 ? mainnet : CHAIN_ID === 11155111 ? sepolia : anvilFork
-export const chain: Chain = RPC_URL ? { ...base, rpcUrls: { default: { http: [RPC_URL] } } } : base
+export const chain: Chain = RPC_URLS.length ? { ...base, rpcUrls: { default: { http: RPC_URLS } } } : base
 
 /**
  * What a wallet is told when it has to add this network: public RPCs, which any wallet can use.
@@ -72,8 +83,15 @@ const EXPLORERS: Record<number, string> = { 1: 'https://evm.now' }
 /** Where transaction and address links point. The local fork has none unless VITE_EXPLORER_URL is set (e.g. a local Otterscan). */
 export const EXPLORER_URL: string | undefined = env.VITE_EXPLORER_URL || EXPLORERS[CHAIN_ID] || chain.blockExplorers?.default.url
 
-/** Reads made in the same moment travel as one request (Multicall3), e.g. the state of every purchase on My codes. */
-export const publicClient = createPublicClient({ chain, transport: http(), batch: { multicall: true } })
+/**
+ * Reads made in the same moment travel as one request (Multicall3), e.g. the state of every purchase
+ * on My codes. A request an RPC can't answer goes to the next one; a contract's refusal is an answer.
+ */
+export const publicClient = createPublicClient({
+  chain,
+  transport: fallback(chain.rpcUrls.default.http.map((url) => http(url, { timeout: 8_000 }))),
+  batch: { multicall: true },
+})
 
 export const VAULT_DOMAIN = {
   name: 'ENS Claim Code',
